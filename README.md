@@ -231,3 +231,7 @@ Four tabs: **General** (library folder, how dropped files are handled, theme), *
 | `abridgeit/gui/hotkeys.py` | Windows global hotkeys for the pinned player |
 | `abridgeit/gui/settings_dialog.py` | the tabbed Settings dialog |
 | `abridgeit/gui/` | the PySide6 GUI: library cards, book view, settings |
+
+## License
+
+MIT (see `LICENSE`). `abridgeit/_epub2md.py` is vendored from SPACESODA/epub2txt, also MIT.
