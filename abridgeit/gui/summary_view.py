@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
                                QSizePolicy, QSlider, QSplitter, QTextBrowser, QTextEdit, QVBoxLayout, QWidget)
 
-from .. import bridge_audio, recap, summary as sm, summary_audio as sa, summary_doc as sd, voices
+from .. import bridge_audio, recap, skipsilence, summary as sm, summary_audio as sa, summary_doc as sd, voices
 from ..audiotools import Stopped
 from ..library import Book
 from ..settings import Settings
@@ -661,6 +661,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
                 first = next((k for k, o in enumerate(owner) if o == n), 0)
                 start = sum(x.length for x in segments[:first]) + float(saved.get("t", 0.0))
             e = self._engine()
+            e.set_skip_rule(skipsilence.rule(self.settings, book.store))     # all of it is Kokoro narration
             e.load(files, segments, start)
             e.set_rate(self.rate)
             meta.insert(2, f"{fmt_time(e.total)} to listen to")
@@ -1075,6 +1076,8 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             self._jump(-self.settings.jump_back if key == Qt.Key_Left else self.settings.jump_forward)
         elif key in (Qt.Key_Up, Qt.Key_Down):
             self._speed_step(1 if key == Qt.Key_Up else -1)
+        elif key == Qt.Key_F2 and self.engine is not None:
+            self.what.setText(skipsilence.toggle(self.settings, self.book.store, self.engine, "kokoro"))
         else:
             return False
         return True

@@ -4,6 +4,10 @@ The chapter "as played" has its own timeline: abridged mode is shorter than the
 book's audio because the segments leave gaps. All positions the UI sees are on
 that timeline ("virtual" seconds); the engine maps them to (file, file time).
 
+Skip silences (skipsilence.py) runs in the mpv engine: `set_skip_rule` gives, for each file, the
+script's options or None (play it as it is). It changes mpv's speed during pauses; positions are file
+times, so nothing else notices.
+
 `pause_after` lists segments followed by bridge text: playback waits `gap` seconds
 there (wall-clock time, whatever the speed) so the reader can read the bridge.
 
@@ -17,9 +21,10 @@ from __future__ import annotations
 import bisect
 import os
 import time
+import weakref
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, QUrl, Signal
 from PySide6.QtWidgets import QApplication
 
 from ..store import Segment
@@ -27,6 +32,18 @@ from ..store import Segment
 TICK_MS = 40
 JOIN_TOLERANCE = 0.06     # segments closer than this in the same file play straight through
 LIBMPV_DIR = Path(__file__).resolve().parents[2] / "vendor" / "mpv"
+
+
+_ENGINES: "weakref.WeakSet[SegmentEngine]" = weakref.WeakSet()
+
+
+def refresh_skip_everywhere():
+    """Skip silences' switches or options changed: every engine applies them to what it's playing."""
+    for e in list(_ENGINES):
+        try:
+            e.refresh_skip()
+        except RuntimeError:          # its window is gone
+            pass
 
 
 def create_engine(parent=None) -> "SegmentEngine":
@@ -50,6 +67,7 @@ class SegmentEngine(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.fallback_reason = ""
+        _ENGINES.add(self)
         self.timer = QTimer(self)
         self.timer.setInterval(TICK_MS)
         self.timer.timeout.connect(self._poll)
@@ -71,6 +89,7 @@ class SegmentEngine(QObject):
         self.pause_after: set[int] = set()
         self.gap = 0.0
         self.gap_next: int | None = None   # the segment to play after the current bridge pause
+        self.skip_rule = None              # path -> skipsilence options, or None
 
     # ------------------------------------------------------------ backend hooks
     def _b_open(self, path: Path, file_time: float): ...
@@ -83,6 +102,9 @@ class SegmentEngine(QObject):
     def _b_rate(self, rate: float): ...
     def _b_poll(self): pass
     def _b_close(self): pass
+    def _b_skip(self, opts: dict | None): pass
+    def can_skip_silences(self) -> bool:
+        return False
 
     # ------------------------------------------------------------ setup
     def load(self, files: list[Path], segments: list[Segment], start: float = 0.0,
@@ -107,6 +129,21 @@ class SegmentEngine(QObject):
         self.load([], [])
         self.pending_seek = self.open_path = self.loaded_file = None
         self._b_close()
+
+    def set_skip_rule(self, rule):
+        """How each file is played (see the top of this file); applied now to the open file too."""
+        self.skip_rule = rule
+        self.refresh_skip()
+
+    def refresh_skip(self):
+        """Apply the rule again (its options or switches changed) to the open file."""
+        if self.open_path is not None:
+            self._b_skip(self.skip_rule(self.open_path) if self.skip_rule else None)
+
+    def skip_kind(self) -> str | None:
+        """"audiobook" or "kokoro": what the open file is, for the rule."""
+        kind = getattr(self.skip_rule, "kind", None)
+        return kind(self.open_path) if kind and self.open_path is not None else None
 
     def set_rate(self, rate: float):
         self.rate = rate
@@ -179,6 +216,7 @@ class SegmentEngine(QObject):
         if self.open_path != self.files[seg.file]:
             self.open_path = self.files[seg.file]
             self.pending_seek = file_time
+            self._b_skip(self.skip_rule(self.open_path) if self.skip_rule else None)
             self._b_open(self.open_path, file_time)
         elif self._b_ready():
             self.pending_seek = None
@@ -259,6 +297,9 @@ class _ClosedMpv:
     def stop(self, *_):
         pass
 
+    def command(self, *_):
+        pass
+
 
 class MpvEngine(SegmentEngine):
     name = "mpv"
@@ -270,10 +311,17 @@ class MpvEngine(SegmentEngine):
             if hasattr(os, "add_dll_directory"):
                 os.add_dll_directory(str(LIBMPV_DIR))
         import mpv                                          # raises if libmpv can't be loaded
+        from .. import skipsilence
         super().__init__(parent)
+        self._script = skipsilence.available()
+        extra = {"scripts": str(skipsilence.SCRIPT)} if self._script else {}
         self.m = mpv.MPV(video=False, keep_open="yes", pause=True, hr_seek="yes",
                          input_default_bindings=False, input_vo_keyboard=False, ytdl=False,
-                         audio_display="no", audio_pitch_correction=True, msg_level="all=error")
+                         audio_display="no", audio_pitch_correction=True, msg_level="all=error", **extra)
+        self._skip: dict | None = None          # the options skipping runs with; None: off
+        self._tempo_added = False
+        self._watcher = QFileSystemWatcher(self)  # option files edited elsewhere (Notepad) apply at once
+        self._watcher.fileChanged.connect(lambda _p: QTimer.singleShot(300, self._options_edited))
         self._loading: str | None = None
         self._load_started = 0.0
         self._seek_target: float | None = None
@@ -345,6 +393,48 @@ class MpvEngine(SegmentEngine):
 
     def _b_rate(self, rate: float):
         self.m.speed = rate                       # pitch kept by scaletempo2
+        if self._script:                          # skipping speeds up from this, not from mpv's speed now
+            try:
+                self.m.command("script-message-to", "skipsilence", "adjust-speed", "set", f"{rate}")
+            except Exception:
+                pass
+
+    def can_skip_silences(self) -> bool:
+        return self._script
+
+    def _b_skip(self, opts: dict | None):
+        if not self._script:
+            return
+        self._watch()
+        try:
+            if opts is None:
+                if self._skip is not None:
+                    self.m.command("script-message-to", "skipsilence", "disable", "no-osd")
+                self._skip = None
+                return
+            if not self._tempo_added:             # kept in place at 1x too, so speed changes don't click
+                self.m.command("af", "add", "@abridgeit-tempo:scaletempo2=max-speed=16")
+                self._tempo_added = True
+            if opts != self._skip:
+                self.m["script-opts"] = {f"skipsilence-{k}": str(v) for k, v in {**opts, "enabled": "yes"}.items()}
+            self.m.command("script-message-to", "skipsilence", "enable", "no-osd")
+            self._skip = dict(opts)
+        except Exception as exc:
+            self._skip = None
+            self.error.emit(f"Skip silences didn't start: {exc}")
+
+    def _watch(self):
+        files = [str(p) for p in getattr(self.skip_rule, "watch", []) if p.exists()]
+        old = self._watcher.files()
+        if sorted(old) != sorted(files):
+            if old:
+                self._watcher.removePaths(old)
+            if files:
+                self._watcher.addPaths(files)
+
+    def _options_edited(self):
+        self._watcher.removePaths(self._watcher.files())       # an editor may have replaced the file
+        self.refresh_skip()
 
     def _b_poll(self):
         if self._loading is not None:

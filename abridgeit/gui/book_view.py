@@ -361,6 +361,9 @@ class BookSettingsDialog(QDialog):
         self.tabs = QTabWidget()
         self.tabs.addTab(abridging, "Abridging")
         self.tabs.addTab(self._voices_tab(), "Voices")
+        from .skip_silences import BookSkipTab
+        self.skip_tab = BookSkipTab(book, Settings.load())
+        self.tabs.addTab(self.skip_tab, "Playback")
         self.tabs.addTab(files_page, "Files")
         layout = QVBoxLayout(self)
         layout.addWidget(self.tabs, 1)
@@ -489,6 +492,9 @@ class BookSettingsDialog(QDialog):
             else:
                 b.voices.pop(role, None)
         b.save_meta()
+        self.skip_tab.apply()
+        from .playback import refresh_skip_everywhere
+        refresh_skip_everywhere()
         self.accept()
 
     def done(self, r):
@@ -1011,10 +1017,14 @@ class BookView(QWidget):
         from .export_dialog import ExportDialog
         ExportDialog(self.book, Settings.load(), self).exec()
 
-    def settings_dialog(self):
+    def settings_dialog(self, tab: str = ""):
         if not self.book:
             return
-        if BookSettingsDialog(self.book, self.app_keep, self).exec() == QDialog.Accepted:
+        dlg = BookSettingsDialog(self.book, self.app_keep, self)
+        for i in range(dlg.tabs.count()):
+            if dlg.tabs.tabText(i) == tab:
+                dlg.tabs.setCurrentIndex(i)
+        if dlg.exec() == QDialog.Accepted:
             self.reload()
 
     def divide_chapters(self) -> bool:

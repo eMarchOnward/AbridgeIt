@@ -39,6 +39,8 @@ class Settings:
     jump_back: int = 10             # seconds
     jump_forward: int = 10
     bridge_pause: float = 2.0       # seconds playback waits at bridge text (0 = no pause)
+    skip_silences: bool = False     # speed through pauses in the audiobook (skipsilence.py)
+    skip_silences_kokoro: bool = False   # and in Kokoro narration: spoken bridges, summaries, narrated chapters
     bridge_mode: str = "voice"      # abridged playback at a bridge: "voice" (spoken, when made) or "pause"
     # AI
     ai_provider: str = "claude"     # only Claude Code (claude -p) for now

@@ -1,4 +1,4 @@
-"""The Settings dialog: General, Playback, AI and Bridge voice (text-to-speech) tabs."""
+"""The Settings dialog: General, Playback, Skip silences, AI and Voices (text-to-speech) tabs."""
 from __future__ import annotations
 
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
@@ -67,6 +67,9 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._playback_tab(), "Playback")
         tabs.addTab(self._ai_tab(), "AI")
         tabs.addTab(self._voices_tab(), "Voices")
+        from .skip_silences import AppSkipTab
+        self.skip_tab = AppSkipTab(settings)
+        tabs.insertTab(2, self.skip_tab, "Skip silences")
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -272,6 +275,7 @@ class SettingsDialog(QDialog):
         s.hotkey_modifier = self.hotkey_mod.currentData()
         s.media_keys = self.media_keys.isChecked()
         s.bridge_pause = float(self.bridge_pause.value())
+        self.skip_tab.apply()
         s.ai_provider = self.provider.currentData()
         s.claude_model = self.claude_model.text().strip() or "opus"
         s.book_pass_model = self.book_pass_model.text().strip() or "sonnet"

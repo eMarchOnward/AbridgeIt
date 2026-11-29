@@ -267,7 +267,7 @@ class ReaderView(Findable):
 
     def mouseDoubleClickEvent(self, e):
         """Double-click a word to look it up (the whole word: "don't", "well-known", "cats’")."""
-        if e.button() != Qt.LeftButton:
+        if e.button() != Qt.LeftButton or e.modifiers() & Qt.AltModifier:
             return super().mouseDoubleClickEvent(e)
         c = self.cursorForPosition(e.position().toPoint())
         text, at = c.block().text(), c.positionInBlock()

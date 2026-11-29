@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCo
 
 from ..library import Book, Chapter
 from ..settings import Settings
-from .. import bridge_audio
+from .. import bridge_audio, skipsilence
 from ..textprep import plain
 from ..store import Alignment, BookStore, Segment, Version
 from . import theme as th
@@ -283,6 +283,12 @@ class PlayerView(ReadingOptions, QWidget):
                                  lambda sec=sec: self._set_bridge_pause(sec))
             a.setCheckable(True)
             a.setChecked(abs(self.settings.bridge_pause - sec) < 0.01)
+        if self.store and self.engine.can_skip_silences():
+            kind = self.engine.skip_kind() or "audiobook"
+            a = m.addAction("Skip silences in this book" + ("" if kind == "audiobook" else " (Kokoro narration)")
+                            + "	F2", self.toggle_skip)
+            a.setCheckable(True)
+            a.setChecked(skipsilence.enabled(self.settings, self.store, kind))
 
     def _scrolling_changed(self):
         self.status.setText("Scrolling along with the audio" if self.settings.auto_scroll else
@@ -318,9 +324,15 @@ class PlayerView(ReadingOptions, QWidget):
             self._speed_step(1)
         elif key == Qt.Key_Down:
             self._speed_step(-1)
+        elif key == Qt.Key_F2:
+            self.toggle_skip()
         else:
             return False
         return True
+
+    def toggle_skip(self):
+        if self.store:
+            self.status.setText(skipsilence.toggle(self.settings, self.store, self.engine))
 
     def _jump(self, seconds: float):
         self.engine.skip(seconds)
@@ -440,6 +452,7 @@ class PlayerView(ReadingOptions, QWidget):
         start = self.store.position(self.chapter, self._mode_key())
         read = self.store.reading_place(self.chapter) if start is None and not autoplay else None
         start = start or 0.0
+        self.engine.set_skip_rule(skipsilence.rule(self.settings, self.store, self.book.audio_files))
         self.engine.load(files, segments, start, pause_after=pause_after, gap=self.settings.bridge_pause)
         s = self.sent_by_id.get(read) if read is not None else None
         if s is not None and s.start is not None:         # it was read before it had audio: from there

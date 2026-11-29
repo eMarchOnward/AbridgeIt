@@ -1,6 +1,7 @@
 """Find in the page (Ctrl+F), in the player and the summary window."""
 from __future__ import annotations
 
+import time
 import unicodedata
 from typing import Callable
 
@@ -52,6 +53,42 @@ class Findable(QTextBrowser):
         self._own: list = []
         self._found: list = []
         self.finding = False          # the find bar is open: the page doesn't follow the audio
+        self._hand: tuple[float, int] | None = None    # Alt+drag: (mouse y, scroll value) where it began
+        self._hand_cursor = None
+
+    # Alt+drag moves the page with the mouse, like Acrobat's hand; it stops when the mouse does.
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and e.modifiers() & Qt.AltModifier:
+            self._hand = (e.position().y(), self.verticalScrollBar().value())
+            self._hand_cursor = self.viewport().cursor()
+            self.viewport().setCursor(Qt.ClosedHandCursor)
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._hand is not None:
+            y, value = self._hand
+            self.verticalScrollBar().setValue(round(value - (e.position().y() - y)))
+            self.last_manual_scroll = time.time()       # the page waits before following the audio again
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._hand is not None:
+            if e.button() == Qt.LeftButton:
+                self._hand = None
+                self.viewport().setCursor(self._hand_cursor)
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if e.modifiers() & Qt.AltModifier:
+            self.mousePressEvent(e)       # a quick second Alt+press is another grab, not a word to look up
+            return
+        super().mouseDoubleClickEvent(e)
 
     def setExtraSelections(self, selections):
         self._own = list(selections)

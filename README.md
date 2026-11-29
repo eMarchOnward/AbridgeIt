@@ -111,8 +111,10 @@ The player opens in its own window, which remembers its size; it can be as narro
 | Player | Space | Play / pause |
 | Player | ← / → | Jump back / forward (10 s; Settings → Playback) |
 | Player | ↑ / ↓ | Faster / slower (0.05× steps; Settings → Playback) |
+| Player, summary | F2 | Skip silences on / off for this book (the audiobook, or Kokoro narration if that's playing) |
 | Player | Ctrl+click a sentence or bridge | Jump there and play |
 | Player | Double-click a word | Its dictionary entry and pronunciation |
+| Player, summary | Alt+drag | Move the page up or down with the mouse (it stops when you stop); a plain drag still selects text |
 | Player, summary | Ctrl++ / Ctrl+- | Larger / smaller text |
 | Player | Esc | Close the word's entry |
 | Player, summary | Ctrl+F, then Enter or F3 / Shift+F3; Esc | Find on the page: next / previous match; close. Ignores case and accents; the page doesn't scroll with the audio while it's open. In a recap, a person's own entry comes first and only what's shown is searched; in an abridged chapter it says how many more matches the full text has |
@@ -150,6 +152,17 @@ The player opens in its own window, which remembers its size; it can be as narro
 **Replace EPUB…** and **Remove EPUB…** (Book settings → Files) are for a book whose EPUB turned out to be the wrong one, such as another edition than the audiobook's. The chapter files, timing, abridged versions and summary, all made from the old text, go to the Recycle Bin, and places, targets and No audio marks are cleared; a linked EPUB file is left where it is. The book keeps its title, audiobook, transcript and settings, so matching again is quick. When passages are read aloud in several chapters that the EPUB doesn't print, **Match every chapter to the audio** and **Unmatched audio…** say that the EPUB may be a different edition.
 
 Removing audio files in Book settings only drops linked files from the book; the files stay on disk. Deleting a book deletes only its AbridgeIt folder, never linked originals.
+
+## Skip silences
+
+Pauses in the narration play faster while speech plays at your speed, using mpv's [skipsilence](https://codeberg.org/ferreum/mpv-skipsilence) script. It needs the mpv engine (`vendor/mpv/libmpv-2.dll`) and the script itself, which is GPL-2.0 and so isn't in this repository: put `skipsilence.lua` in `vendor/skipsilence/`. AbridgeIt uses that copy, not mpv's, so it keeps working if mpv is uninstalled.
+
+- **Settings → Skip silences** turns it on for **the audiobook** and, separately, for **Kokoro narration** (spoken bridges, summaries and recaps, and chapters AbridgeIt narrated). It switches as playback moves between them.
+- Three sliders set what counts as silence, how fast pauses may play (as a multiple of your speed) and the shortest pause sped up. **Edit all options…** opens the full options file, `%APPDATA%/AbridgeIt/skipsilence.conf`, in your text editor; it's in the same `key=value` format as mpv's `script-opts/skipsilence.conf`, and the first one is copied from mpv's if you have it. Every option is described at the top of the script. Saved changes apply at once, even while playing. `enabled` is ignored: AbridgeIt decides when it's on.
+- **Each book** (Book settings → Playback, or right-click a book → **Skip silences…**) can override both switches, and with **Own options for this book** have its own values, kept in `skipsilence.conf` in the book's `audio/abridgeit/` folder (only the lines that differ).
+- **F2** in the player turns it on or off for the book you're listening to, for what's playing (the audiobook, or a spoken bridge); in the summary window, for its narration. It's also in the player's Aa menu.
+
+Word highlighting and saved places follow the audio's own time, so they aren't affected; the time left shown in the player doesn't count the time saved.
 
 ## Books without an audiobook
 
@@ -206,7 +219,7 @@ Double-click a word in the reader for its dictionary entry: pronunciations (US/U
 
 ## Settings
 
-Four tabs: **General** (library folder, how dropped files are handled, theme), **Playback** (jumps, speed step, text width, how the spoken sentence is marked, spoken bridges or a pause), **AI** (the AI used, currently Claude Code; models for chapter plans and the book pass; abridgment style; bridge wording; default share) and **Voices** (the **Narrator**, who reads books without an audiobook, and **Bridges**).
+Five tabs: **General** (library folder, how dropped files are handled, theme), **Playback** (jumps, speed step, text width, how the spoken sentence is marked, spoken bridges or a pause), **AI** (the AI used, currently Claude Code; models for chapter plans and the book pass; abridgment style; bridge wording; default share), **Skip silences** (see above) and **Voices** (the **Narrator**, who reads books without an audiobook, and **Bridges**).
 
 ## Code
 
@@ -217,6 +230,7 @@ Four tabs: **General** (library folder, how dropped files are handled, theme), *
 | `abridgeit/_epub2md.py` | vendored copy of `../epub2md/epub2md.py` (MIT) |
 | `abridgeit/audio.py` | finding audio files, tags, durations, M4B chapters (ffprobe) |
 | `abridgeit/store.py` | timing data and abridgment versions in `audio/abridgeit/` |
+| `abridgeit/skipsilence.py`, `gui/skip_silences.py` | skip silences: options files, the per-book switches, and their Settings and Book settings tabs |
 | `abridgeit/gui/playback.py` | plays a list of segments as one track, skipping the gaps and pausing at bridges (mpv, or Qt as fallback) |
 | `abridgeit/gui/player_view.py`, `reader.py` | player page and the reading view |
 | `abridgeit/pipeline.py` | per-chapter abridging: locate → transcribe → align → plan → refine → save |
@@ -242,4 +256,4 @@ Four tabs: **General** (library folder, how dropped files are handled, theme), *
 
 ## License
 
-MIT (see `LICENSE`). `abridgeit/_epub2md.py` is vendored from SPACESODA/epub2txt, also MIT. epub2tts-kokoro, used for speech, is GPL-3.0 and isn't part of this repository.
+MIT (see `LICENSE`). `abridgeit/_epub2md.py` is vendored from SPACESODA/epub2txt, also MIT. epub2tts-kokoro, used for speech, is GPL-3.0, and mpv's skipsilence script, used to skip silences, is GPL-2.0; neither is part of this repository.

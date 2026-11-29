@@ -289,6 +289,7 @@ class MainWindow(QMainWindow):
         export.setEnabled(book.epub is not None)
         propose = menu.addAction("Propose targets…", lambda: (self.open_book(book), self.book_view.propose_dialog()))
         propose.setEnabled(book.epub is not None)
+        menu.addAction("Skip silences…", lambda: (self.open_book(book), self.book_view.settings_dialog("Playback")))
         menu.addSeparator()
         add_epub = menu.addAction("Add EPUB…", lambda: self._pick_for_book(book, "epub"))
         add_epub.setEnabled(book.epub is None)
@@ -364,6 +365,8 @@ class MainWindow(QMainWindow):
         if dlg.exec() == QDialog.Accepted:
             dlg.apply()
             self.book_view.set_app_keep(self.settings.keep_percent)
+            from .playback import refresh_skip_everywhere
+            refresh_skip_everywhere()
             if self.player:
                 self.player.view.engine.gap = self.settings.bridge_pause
                 self.player.refresh_pin()
