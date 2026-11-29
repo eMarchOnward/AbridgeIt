@@ -67,8 +67,9 @@ class MainWindow(QMainWindow):
             hl.addWidget(b)
 
         # pages
-        self.library = LibraryView(settings.library_sort)
+        self.library = LibraryView(settings.library_sort, settings.library_show_read)
         self.library.sort_changed.connect(self._sort_changed)
+        self.library.show_read_changed.connect(self._show_read_changed)
         self.library.open_book.connect(self.open_book)
         self.library.import_files.connect(self.import_files)
         self.library.add_files_to_book.connect(self.add_files_to_book)
@@ -273,6 +274,11 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         menu.addAction("Open", lambda: self.open_book(book))
         menu.addAction("Read && listen", lambda: (self.open_book(book), self.book_view.resume_book()))
+        if book.store.is_read():
+            menu.addAction("Mark as unread", lambda: self.library.set_read(book, False))
+        else:
+            menu.addAction("Mark as read", lambda: self.library.set_read(book, True)).setToolTip(
+                "Hide it from the library, keeping everything (Show read lists it again)")
         if summary.exists(book):
             menu.addAction("Recap" if book.genre == "fiction" else "Summary", lambda: self.open_summary(book))
         else:
@@ -328,6 +334,10 @@ class MainWindow(QMainWindow):
     def show_shortcuts(self):
         from .shortcuts import ShortcutsDialog
         ShortcutsDialog.show_for(self.settings, self)
+
+    def _show_read_changed(self, on: bool):
+        self.settings.library_show_read = on
+        self.settings.save()
 
     def _sort_changed(self, key: str):
         self.settings.library_sort = key

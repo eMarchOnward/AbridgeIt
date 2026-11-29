@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QProgressBar, QScrollArea,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QProgressBar, QScrollArea,
                                QSizePolicy,
                                QVBoxLayout, QWidget)
 
@@ -41,12 +41,16 @@ class BookCard(QFrame):
         except OSError:
             self._needs_matching = False
         try:
+            self.read = book.store.is_read()
+        except OSError:
+            self.read = False
+        try:
             self._progress = book.store.progress(book.chapters())
         except (OSError, ValueError):
             self._progress = None
         title = QLabel(book.display_title)
         title.setObjectName("BookTitle")
-        meta = QLabel(self._meta_text())
+        self.meta = meta = QLabel(self._meta_text())
         meta.setObjectName("Meta")
         meta.setTextFormat(Qt.RichText)
         for lbl in (title, meta):
@@ -144,7 +148,7 @@ class BookCard(QFrame):
     def _meta_text(self) -> str:
         b = self.book
         t = th.current()
-        bits = []
+        bits = [f'<span style="color:{t.ok}">✓ Read</span>'] if self.read else []
         if b.author:
             bits.append(b.author)
         chapters = b.chapters()
@@ -172,6 +176,11 @@ class BookCard(QFrame):
         if done:
             bits.append(f'<span style="color:{t.ok}">{done} abridged</span>')
         return " · ".join(bits)
+
+    def set_read(self, value: bool):
+        self.book.store.set_read(value)
+        self.read = value
+        self.meta.setText(self._meta_text())
 
     # -- interaction
     def mouseReleaseEvent(self, e):
@@ -217,10 +226,11 @@ class LibraryView(QWidget):
     open_summary = Signal(object)
 
     sort_changed = Signal(str)
+    show_read_changed = Signal(bool)
 
     SORTS = {"played": "Recently played", "added": "Recently added", "title": "Title A–Z", "author": "Author A–Z"}
 
-    def __init__(self, sort: str = "played"):
+    def __init__(self, sort: str = "played", show_read: bool = False):
         super().__init__()
         self.setAcceptDrops(True)
         self.cards: list[BookCard] = []
@@ -237,10 +247,16 @@ class LibraryView(QWidget):
         self.sort.currentIndexChanged.connect(lambda _: (self._apply(), self.sort_changed.emit(self.sort.currentData())))
         self.count = QLabel()
         self.count.setObjectName("Meta")
+        self.show_read = QCheckBox("Show read")
+        self.show_read.setChecked(show_read)
+        self.show_read.setToolTip("Also list the books you've marked as read (right-click a book → Mark as read). "
+                                  "A search finds them either way.")
+        self.show_read.toggled.connect(lambda on: (self._apply(), self.show_read_changed.emit(on)))
         bar = QHBoxLayout()
         bar.setContentsMargins(16, 12, 16, 0)
         bar.addWidget(self.search, 1)
         bar.addWidget(self.count)
+        bar.addWidget(self.show_read)
         bar.addWidget(QLabel("Sort"))
         bar.addWidget(self.sort)
         QShortcut(QKeySequence.Find, self, lambda: (self.search.setFocus(), self.search.selectAll()))
@@ -314,6 +330,8 @@ class LibraryView(QWidget):
         words = self.search.text().lower().split()
 
         def matches(card) -> bool:
+            if card.read and not (words or self.show_read.isChecked()):
+                return False
             hay = f"{card.book.display_title} {card.book.author}".lower()
             return all(w in hay for w in words)
 
@@ -335,9 +353,25 @@ class LibraryView(QWidget):
             card.setVisible(ok)
             shown += ok
         self.list_layout.addStretch(1)
-        self.count.setText(f"{shown} of {len(cards)}" if words else f"{len(cards)} book{'s' * (len(cards) != 1)}")
-        self.no_match.setText(f"No books match “{self.search.text().strip()}”.")
-        self.no_match.setVisible(bool(words) and not shown)
+        read = sum(c.read for c in cards)
+        self.show_read.setVisible(bool(read))
+        if words:
+            self.count.setText(f"{shown} of {len(cards)}")
+        else:
+            n = len(cards) - read
+            hidden = "" if self.show_read.isChecked() or not read else f" · {read} read"
+            self.count.setText(f"{n} book{'s' * (n != 1)}{hidden}")
+        self.no_match.setText("Every book is marked as read. Tick Show read to see them." if not words else
+                              f"No books match “{self.search.text().strip()}”.")
+        self.no_match.setVisible(not shown)
+
+    def set_read(self, book: Book, value: bool):
+        card = next((c for c in self.cards if c.book.folder == book.folder), None)
+        if card is None:
+            book.store.set_read(value)
+            return
+        card.set_read(value)
+        self._apply()
 
     def dragEnterEvent(self, e):
         if dropped_paths(e.mimeData()):

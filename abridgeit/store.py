@@ -332,6 +332,18 @@ class BookStore:
             state.pop("finished", None)
         self._save_state(state)
 
+    # a book marked as read: kept, with its summary and everything else, but out of the library's way
+    def is_read(self) -> bool:
+        return bool(self._state().get("read_on"))
+
+    def set_read(self, value: bool) -> None:
+        state = self._state()
+        if value:
+            state["read_on"] = round(time.time())
+        else:
+            state.pop("read_on", None)
+        self._save_state(state)
+
     def has_audio(self, chapters: list[Chapter]) -> bool:
         """Whether any chapter can be listened to: matched to the audiobook, or narrated."""
         return any((self.chapter_dir(c) / "alignment.json").exists() and not self.no_audio(c) for c in chapters)

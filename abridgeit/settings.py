@@ -65,6 +65,7 @@ class Settings:
     hotkey_modifier: str = "ctrl"   # "ctrl", "alt" or "ctrl+alt" for those global keys
     media_keys: bool = False        # while pinned, also the keyboard's Play/Pause, Previous, Next keys
     dict_pause: bool = True         # pause playback while a word's definition is open
+    library_show_read: bool = False # list books marked as read too
     library_sort: str = "played"    # library order: "played", "added", "title" or "author"
     export_dir: str = ""            # last folder an abridged EPUB was exported to
     export_audio: bool = False      # export with synced audio (EPUB 3 Media Overlays)

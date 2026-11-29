@@ -40,3 +40,16 @@ def test_reading_place(tmp_path):
     assert store.progress(chs) == pytest.approx((words[0] + words[1] / 2) / sum(words))
     store.clear_positions(chs[1])
     assert store.reading_place(chs[1]) is None
+
+
+def test_read_mark(tmp_path):
+    root = tmp_path / "lib"
+    root.mkdir()
+    import_paths(root, [make_epub(tmp_path / "book.epub")], "copy")
+    book = Book.load(next(root.iterdir()))
+    assert not book.store.is_read()
+    book.store.set_read(True)
+    book.store.forget_text()                       # a new EPUB doesn't change whether it's been read
+    assert Book.load(book.folder).store.is_read()
+    book.store.set_read(False)
+    assert not book.store.is_read()

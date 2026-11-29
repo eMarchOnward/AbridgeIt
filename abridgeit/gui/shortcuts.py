@@ -56,7 +56,7 @@ def _sections(settings) -> list[tuple[str, list[tuple[str, str]]]]:
             ("Esc", "Clear the search"),
             ("Click a book", "Open it"),
             ("▶ on a book", "Read & listen where you left off (text only if it isn't matched yet)"),
-            ("Right-click a book", "More: export, propose targets, match, delete…"),
+            ("Right-click a book", "More: mark as read, export, propose targets, match, delete…"),
             ("Drop files on the window", "Add books (EPUBs, audiobooks, folders)"),
             ("Drop files on a book", "Add them to that book"),
         ]),
