@@ -13,3 +13,6 @@ experiments/out/
 
 # Made by make_shortcut.py
 *.lnk
+
+# Old launcher (replaced by make_shortcut.py)
+launcher.cs
