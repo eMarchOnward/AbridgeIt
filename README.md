@@ -10,6 +10,12 @@ uv sync --extra align --extra tts   # faster-whisper, wav2vec2, num2words; Kokor
 uv run pytest              # tests (need ffmpeg on PATH)
 ```
 
+The `tts` extra (spoken bridges and narration) expects epub2tts-kokoro beside this folder, from the fork with the changes AbridgeIt uses:
+
+```powershell
+git clone https://github.com/eMarchOnward/epub2tts-kokoro ..\epub2tts-kokoro
+```
+
 **Shortcut:** `uv run --with pywin32 python make_shortcut.py` creates `AbridgeIt.lnk` beside the project folder. It starts the app with `pythonw.exe` (no console window) and carries the app's taskbar identity (`AbridgeIt.App`, set in `abridgeit/__main__.py`), so the pinned shortcut and the running window share one taskbar button with AbridgeIt's icon (`abridgeit/gui/abridgeit.ico`). It also checks `.venv\Scripts\pythonw.exe`: uv makes it by editing a small launcher, and when that edit is blocked (antivirus: "Failed to update Windows PE resources … Access is denied") it's left as a console program, so starting the app opens a console. The script then replaces it with Python's own windowless venv launcher. Run it again after recreating the `.venv`.
 
 Playback uses **mpv** (`python-mpv`) when `vendor/mpv/libmpv-2.dll` is present. Its scaletempo2 time-stretching keeps sped-up speech clean. The dll comes from the `mpv-dev-x86_64-*.7z` builds at github.com/shinchiro/mpv-winbuild-cmake/releases; extract only `libmpv-2.dll` into `vendor/mpv/`. Without it, the player falls back to Qt Multimedia, which works but sounds rougher above 1×. Hover over the speed in the player to see which one is in use.
@@ -234,4 +240,4 @@ Four tabs: **General** (library folder, how dropped files are handled, theme), *
 
 ## License
 
-MIT (see `LICENSE`). `abridgeit/_epub2md.py` is vendored from SPACESODA/epub2txt, also MIT.
+MIT (see `LICENSE`). `abridgeit/_epub2md.py` is vendored from SPACESODA/epub2txt, also MIT. epub2tts-kokoro, used for speech, is GPL-3.0 and isn't part of this repository.
