@@ -1,0 +1,44 @@
+[project]
+name = "abridgeit"
+version = "0.1.0"
+description = "Abridge an EPUB and its matching audiobook, chapter by chapter, keeping text and audio in sync"
+readme = "README.md"
+# 3.12: epub2tts-kokoro (spoken bridge text, later) and torch-based aligners don't support newer Pythons yet
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "beautifulsoup4",
+    "certifi>=2026.11.20",
+    "lxml>=6.1.3",
+    "mutagen",
+    "pyside6",
+    "python-mpv>=1.0.8",
+    "send2trash",
+    "truststore>=0.10.5",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[project.scripts]
+abridgeit = "abridgeit.__main__:main"
+
+[project.optional-dependencies]
+align = [
+    "av<19",
+    "easyaligner>=0.3.3",
+    "faster-whisper>=1.2.1",
+    "num2words>=0.5.14",
+]
+tts = [
+    "epub2tts-kokoro",
+]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["abridgeit*"]
+
+[tool.uv.sources]
+epub2tts-kokoro = { path = "../epub2tts-kokoro", editable = true }

@@ -1,0 +1,1363 @@
+"""Book view: one table of chapters (text, audio, target, abridged version) and per-chapter abridging."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+                               QFileDialog, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
+                               QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QSizePolicy, QSpinBox,
+                               QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
+
+from .. import bridge_audio, locate, pipeline, styles
+from .. import audio_gaps, summary
+from ..audiotools import Stopped
+from ..settings import Settings
+from ..audio import audio_parts, format_duration
+from ..library import Book, Chapter, trash
+from ..textprep import paragraphs
+from . import theme as th
+from .common import button, dropped_paths, open_path, show_in_explorer, restyle
+
+
+class AbridgeWorker(QObject):
+    """Abridges (or, with keep=None, only aligns; with speak_only, only speaks the bridges of)
+    chapters one after another. After abridging, bridges are spoken if Settings say so."""
+    progress = Signal(str, float)
+    finished = Signal(str, bool)      # message, ok
+
+    def __init__(self, book: Book, chapters: list[Chapter], keeps: dict[str, int] | None, settings: Settings,
+                 speak_only: bool = False):
+        super().__init__()
+        self.book, self.chapters, self.keeps, self.settings = book, chapters, keeps, settings
+        self.keep = keeps          # None = align only
+        self.speak_only = speak_only
+        self.speak = speak_only or (keeps is not None and settings.tts_auto and not bridge_audio.unavailable())
+        self.missing: list[Chapter] = []      # looked for, but not in the audio
+        self.mark_all = False       # set by "Match every chapter": remember the whole book was done
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        done, problems, not_narrated = 0, [], []
+        n = len(self.chapters)
+        # Audio not split by chapter: the one-time whole-book transcription is most of the work, so it's
+        # its own phase on the bar instead of hiding inside the first chapter.
+        lead = 0.0
+        if not self.speak_only and any(
+                self.book.store.alignment(c) is None and not self.book.store.no_audio(c) for c in self.chapters):
+            try:
+                if pipeline.needs_book_transcript(self.book):
+                    lead = 0.85
+                    pipeline.book_transcript(self.book, lambda m, f: self.progress.emit(m, f * lead),
+                                             lambda: self._stop)
+            except Stopped:
+                self._stop = True
+            except Exception:
+                lead = 0.0                      # the chapter step will report what went wrong
+        for i, ch in enumerate(self.chapters):
+            if self._stop:
+                break
+
+            def progress(msg, frac, i=i, ch=ch):
+                prefix = f"[{i + 1}/{n}] {ch.title}: " if n > 1 else ""
+                self.progress.emit(prefix + msg, lead + (1 - lead) * (i + frac) / n)
+
+            try:
+                s = self.settings
+                if self.speak_only:
+                    keep = self.book.store.active(ch)
+                    if keep is None:
+                        problems.append(f"{ch.title}: not abridged yet")
+                        continue
+                elif self.keep is None:
+                    pipeline.prepare_chapter(self.book, ch, progress, lambda: self._stop)
+                else:
+                    keep = self.keeps[ch.path.stem]
+                    pipeline.abridge_chapter(self.book, ch, keep, progress,
+                                             lambda: self._stop, claude_model=s.claude_model, style=s.style,
+                                             voice=s.bridge_voice)
+                if self.speak and not self.book.store.no_audio(ch):      # nothing to play them between
+                    try:
+                        bridge_audio.generate(self.book, ch, keep, s,
+                                              lambda m, f: progress(m, 0.9 + f * 0.1 if not self.speak_only else f),
+                                              lambda: self._stop)
+                    except Stopped:
+                        raise
+                    except Exception as exc:
+                        problems.append(f"{ch.title}: bridges not spoken: {type(exc).__name__}: {exc}")
+                done += 1
+            except Stopped:
+                break
+            except pipeline.NotReady as exc:
+                if self.keep is None and not self.speak_only and "not narrated" in str(exc):
+                    self.missing.append(ch)
+                    not_narrated.append(ch.title)      # matching only: expected for front matter etc.
+                else:
+                    problems.append(f"{ch.title}: {exc}")
+            except Exception as exc:
+                problems.append(f"{ch.title}: failed: {type(exc).__name__}: {exc}")
+        verb = "Created TTS bridges for" if self.speak_only else "Matched" if self.keep is None else "Abridged"
+        msg = f"{verb} {done} of {n} chapter(s)." + (" Stopped." if self._stop else "")
+        gaps = []
+        if self.mark_all and done and not self._stop:
+            self.progress.emit("Checking for audio without text…", 0.99)
+            try:
+                gaps = audio_gaps.find_gaps(self.book)
+                self.book.store.set_gap_count(len(gaps))
+            except Exception as exc:
+                problems.append(f"Couldn't check for unmatched audio: {type(exc).__name__}: {exc}")
+        if self.mark_all and not self._stop:
+            self.book.store.set_matched_all()
+        if not_narrated:
+            msg += (f" Not in the audio, so probably not narrated: {', '.join(not_narrated[:8])}"
+                    + (f" and {len(not_narrated) - 8} more" if len(not_narrated) > 8 else "") + ".")
+        if problems:
+            msg += "\n\n" + "\n".join(problems)
+        if gaps:
+            msg += ("\n\n" + f"{len(gaps)} stretch(es) of audio aren't matched to any text:\n"
+                    + "\n".join("  " + audio_gaps.describe(g) for g in gaps[:8])
+                    + (f"\n  …and {len(gaps) - 8} more" if len(gaps) > 8 else "")
+                    + "\nTo listen to them: right-click a chapter → Unmatched audio…")
+            hint = audio_gaps.other_edition(self.book, gaps)
+            msg += "\n\n" + hint if hint else ""
+        self.finished.emit(msg, done > 0)
+
+
+class GapWorker(QObject):
+    """Looks for audio without text."""
+    progress = Signal(str, float)
+    finished = Signal(str, bool)
+
+    def __init__(self, book: Book):
+        super().__init__()
+        self.book = book
+        self.gaps: list | None = None
+
+    def stop(self):
+        pass
+
+    def run(self):
+        self.progress.emit("Looking for audio without text…", 0.5)
+        try:
+            self.gaps = audio_gaps.find_gaps(self.book)
+            self.book.store.set_gap_count(len(self.gaps))
+            self.finished.emit("" if self.gaps else "No long stretch of audio is without text.", False)
+        except Exception as exc:
+            self.finished.emit(f"Looking failed.\n\n{type(exc).__name__}: {exc}", False)
+
+
+class NarrateWorker(QObject):
+    """Narrates chapters with the narrator voice (and speaks the bridges of abridged ones)."""
+    progress = Signal(str, float)
+    finished = Signal(str, bool)
+
+    def __init__(self, book: Book, jobs: list[tuple[Chapter, str]], settings: Settings):
+        super().__init__()
+        self.book, self.jobs, self.settings = book, jobs, settings
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        from .. import narration
+        done, problems = 0, []
+        n = len(self.jobs)
+        for i, (ch, mode) in enumerate(self.jobs):
+            if self._stop:
+                break
+
+            def progress(msg, frac, i=i, ch=ch):
+                self.progress.emit(f"[{i + 1}/{n}] {ch.title}: {msg}", (i + frac) / n)
+
+            try:
+                narration.narrate_chapter(self.book, ch, mode, self.settings, progress, lambda: self._stop)
+                keep = self.book.store.active(ch)
+                if mode == "abridged" or keep is not None:
+                    v = self.book.store.version(ch, keep) if keep is not None else None
+                    if v is not None and v.bridges:
+                        progress("Speaking the bridges…", 0.98)
+                        bridge_audio.generate(self.book, ch, keep, self.settings, lambda *_: None,
+                                              lambda: self._stop)
+                done += 1
+            except Stopped:
+                break
+            except Exception as exc:
+                problems.append(f"{ch.title}: {type(exc).__name__}: {exc}")
+        msg = f"Narrated {done} of {n} chapter(s)." + (" Stopped: start again to carry on." if self._stop else "")
+        if problems:
+            msg += "\n\n" + "\n".join(problems)
+        self.finished.emit(msg, done > 0)
+
+
+class ProposeWorker(QObject):
+    progress = Signal(str, float)
+    finished = Signal(str, bool)
+
+    def __init__(self, book: Book, lo: int, hi: int, model: str, keep_manual: bool):
+        super().__init__()
+        self.args = (book, lo, hi, model, keep_manual)
+
+    def stop(self):
+        pass                      # a single Claude call; nothing to interrupt cleanly
+
+    def run(self):
+        from ..bookpass import propose_targets
+        book, lo, hi, model, keep_manual = self.args
+        try:
+            bm = propose_targets(book, lo, hi, model, keep_manual, self.progress.emit)
+            self.finished.emit(f"Claude proposes {bm['overall']}% overall.", True)
+        except Exception as exc:
+            self.finished.emit(f"Proposing targets failed.\n\n{type(exc).__name__}: {exc}", False)
+
+
+class ProposeDialog(QDialog):
+    def __init__(self, settings: Settings, has_manual: bool, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Propose chapter targets")
+        self.lo, self.hi = QSpinBox(), QSpinBox()
+        for box, v in ((self.lo, settings.book_range_lo), (self.hi, settings.book_range_hi)):
+            box.setRange(10, 100)
+            box.setSingleStep(5)
+            box.setSuffix(" %")
+            box.setValue(v)
+        rng = QHBoxLayout()
+        rng.addWidget(self.lo)
+        rng.addWidget(QLabel("to"))
+        rng.addWidget(self.hi)
+        rng.addStretch(1)
+        self.model = QLineEdit(settings.book_pass_model)
+        self.keep_manual = QCheckBox("Keep the targets I set by hand")
+        self.keep_manual.setChecked(True)
+        self.keep_manual.setVisible(has_manual)
+        form = QFormLayout()
+        form.addRow("Keep overall", rng)
+        form.addRow("Claude model", self.model)
+        note = QLabel("Claude reads the whole book once, picks an overall share within the range (lower for a "
+                      "padded book), and proposes a share for each chapter. You can change any of them "
+                      "afterwards. This is one large request, roughly the book's length in tokens.")
+        note.setWordWrap(True)
+        note.setObjectName("DropHint")
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Propose")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self.keep_manual)
+        layout.addWidget(note)
+        layout.addWidget(buttons)
+        self.setMinimumWidth(460)
+
+
+class BookSettingsDialog(QDialog):
+    """Per-book settings: genre, style, default %, instructions to Claude, and file housekeeping."""
+
+    def __init__(self, book: Book, app_keep: int, parent: "BookView"):
+        super().__init__(parent)
+        self.book, self.view = book, parent
+        self.setWindowTitle(f"Book settings: {book.display_title}")
+
+        self.genre = QComboBox()
+        self.genre.addItem("Nonfiction", "nonfiction")
+        self.genre.addItem("Fiction", "fiction")
+        self.genre.setCurrentIndex(max(0, self.genre.findData(book.genre)))
+        self.genre.setToolTip("Nonfiction and fiction get different guidance on what to keep")
+
+        self.style = QComboBox()
+        self.style.addItem("App setting", "")
+        for name, st in styles.STYLES.items():
+            self.style.addItem(f"{name}: {st.description}", name)
+        self.style.setCurrentIndex(max(0, self.style.findData(book.style)))
+
+        self.keep = QSpinBox()
+        self.keep.setRange(0, 100)
+        self.keep.setSingleStep(5)
+        self.keep.setSuffix(" %")
+        self.keep.setSpecialValueText(f"App setting ({app_keep}%)")
+        self.keep.setValue(book.default_keep)
+        self.keep.setToolTip("Share of words to keep for chapters without their own target")
+
+        self.instructions = QPlainTextEdit(book.instructions)
+        self.instructions.setPlaceholderText("e.g. Emphasize every passage about Alexander the Great.\n"
+                                             "Keep the stories about the author's grandmother.\n"
+                                             "Cut the statistics where you can.")
+        self.instructions.setMinimumHeight(110)
+        note = QLabel("Claude follows these when proposing targets and when choosing what to keep, on top of "
+                      "the usual rules. They apply to chapters abridged from now on.")
+        note.setWordWrap(True)
+        note.setObjectName("DropHint")
+
+        form = QFormLayout()
+        form.addRow("Type", self.genre)
+        form.addRow("Style", self.style)
+        form.addRow("Default target", self.keep)
+        form.addRow("Instructions\nfor Claude", self.instructions)
+        form.addRow("", note)
+
+        # files
+        files = QGroupBox("Files")
+        fl = QVBoxLayout(files)
+        self.epub_label = QLabel()
+        self.epub_label.setWordWrap(True)
+        self.epub_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.extract_btn = button("Re-extract chapters from EPUB")
+        self.extract_btn.clicked.connect(self._reextract)
+        self.divide_btn = button("Divide long chapters…", tip="For a book whose chapters came out far too long: "
+                                 "shows how they'd be divided before changing anything")
+        self.divide_btn.clicked.connect(self._divide)
+        row = QHBoxLayout()
+        self.replace_btn = button("Replace EPUB…", tip="Use another EPUB for this book, such as the audiobook's "
+                                  "edition. The audiobook and its transcript stay.")
+        self.replace_btn.clicked.connect(self._replace)
+        self.remove_btn = button("Remove EPUB…")
+        self.remove_btn.clicked.connect(self._remove)
+        fl.addWidget(self.epub_label)
+        row.addWidget(self.replace_btn)
+        row.addWidget(self.remove_btn)
+        row.addStretch(1)
+        fl.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(self.extract_btn)
+        row.addWidget(self.divide_btn)
+        row.addStretch(1)
+        fl.addLayout(row)
+        self.audio = QListWidget()
+        self.audio.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.audio.setMaximumHeight(120)
+        self.remove_audio = button("Remove selected audio files")
+        self.remove_audio.clicked.connect(self._delete_audio)
+        self.audio_note = QLabel()
+        self.audio_note.setWordWrap(True)
+        self.audio_note.setObjectName("DropHint")
+        self.audio_note.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.locate_btn = button("Locate missing files…")
+        self.locate_btn.clicked.connect(self._locate)
+        fl.addWidget(self.audio)
+        fl.addWidget(self.audio_note)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.locate_btn)
+        bottom.addStretch(1)
+        bottom.addWidget(self.remove_audio)
+        fl.addLayout(bottom)
+        self._fill_audio()
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._save)
+        buttons.rejected.connect(self.reject)
+
+        abridging = QWidget()
+        al = QVBoxLayout(abridging)
+        al.addLayout(form)
+        al.addStretch(1)
+        files_page = QWidget()
+        fl2 = QVBoxLayout(files_page)
+        fl2.addWidget(files)
+        fl2.addStretch(1)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(abridging, "Abridging")
+        self.tabs.addTab(self._voices_tab(), "Voices")
+        self.tabs.addTab(files_page, "Files")
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.tabs, 1)
+        layout.addWidget(buttons)
+        self.resize(600, 680)
+
+    def _voices_tab(self) -> QWidget:
+        """Per-book voices: off = the app's voice (Settings → Voices); on = this book's own."""
+        from .. import bridge_audio, voices
+        from .voice_editor import VoiceEditor, note
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        self.voice_editors, self.voice_own = {}, {}
+        missing = bridge_audio.unavailable()
+        if missing:
+            lay.addWidget(note(missing))
+            return w
+        settings = Settings.load()
+        inner = QTabWidget()
+        for role, label in voices.ROLES.items():
+            page = QWidget()
+            pl = QVBoxLayout(page)
+            own = QCheckBox(f"Use a different {label.lower().rstrip('s')} voice for this book")
+            own.setChecked(voices.overridden(self.book, role))
+            app_voice = voices.describe(voices.app_profile(settings, role))
+            pl.addWidget(note(("The narrator reads this book's text when AbridgeIt makes its audiobook. "
+                               if role == "narrator" else "The bridge voice reads the summaries. ")
+                              + f"The app's voice: {app_voice}."))
+            pl.addWidget(own)
+            editor = VoiceEditor(settings, role, voices.profile(self.book, settings, role))
+            editor.setEnabled(own.isChecked())
+            own.toggled.connect(editor.setEnabled)
+            pl.addWidget(editor)
+            pl.addStretch(1)
+            inner.addTab(page, label)
+            self.voice_editors[role], self.voice_own[role] = editor, own
+        lay.addWidget(inner)
+        return w
+
+    def _fill_audio(self):
+        b = self.book
+        b.refresh()
+        if b.linked_epub:
+            state = " (not found)" if b.epub is None else ""
+            self.epub_label.setText(f"EPUB, linked{state}:\n{b.linked_epub['path']}")
+        elif b.epub:
+            self.epub_label.setText(f"EPUB, in the book folder:\n{b.epub.name}")
+        else:
+            self.epub_label.setText("No EPUB. Drop one on the book page to add it.")
+        self.extract_btn.setEnabled(b.epub is not None)
+        has = bool(b.epub or b.linked_epub)
+        self.replace_btn.setText("Replace EPUB…" if has else "Add EPUB…")
+        self.remove_btn.setEnabled(has)
+        self.remove_btn.setToolTip("The file itself is left alone" if b.linked_epub else
+                                   "Moves it to the Recycle Bin")
+        self.divide_btn.setEnabled(b.epub is not None)
+
+        files = b.audio_files
+        linked = bool(b.linked_audio)
+        self.audio.clear()
+        for f in files:
+            self.audio.addItem(b.file_ref(f) if not linked else str(f))
+        many = len(files) > 1
+        self.audio.setVisible(many)
+        self.remove_audio.setVisible(many)
+        self.remove_audio.setText("Remove selected from the book" if linked else "Delete selected audio files")
+        self.remove_audio.setToolTip("The files themselves are left alone" if linked
+                                     else "Moves them to the Recycle Bin")
+        if b.missing:
+            note = "Not found (moved, renamed, or on a drive that isn't connected):\n" + "\n".join(b.missing[:8])
+        elif not files:
+            note = "No audiobook. Drop an M4B, MP3s or a folder of audio on the book page."
+        else:
+            where = (f"linked, in {files[0].parent}" if linked else "in the book folder")
+            note = (f"Audiobook, {where}: {files[0].name}" + (" (one file)" if not many else "")
+                    if not many else
+                    f"Audiobook, {where}: {len(files)} files. Select ones you don't need (credits, samples) "
+                    + ("to remove them from the book." if linked else "to delete them."))
+        if b.changed:
+            note += "\n\n⚠ Changed since it was linked: " + ", ".join(Path(c).name for c in b.changed) + \
+                    ". Timing made before the change may be off; re-abridge if playback doesn't match."
+        self.audio_note.setText(note)
+        self.locate_btn.setVisible(bool(b.missing))
+
+    def _locate(self):
+        first = Path(self.book.missing[0])
+        start = next((str(p) for p in first.parents if p.exists()), "")
+        f, _ = QFileDialog.getOpenFileName(self, f"Where is {first.name} now?", start, "All files (*)")
+        if f:
+            self.book.relink(Path(f))
+            self._fill_audio()
+            self.view.reload()
+            self.view.changed.emit()
+
+    def _reextract(self):
+        if self.view.reextract():
+            self._fill_audio()
+
+    def _replace(self):
+        if self.view.replace_epub():
+            self._fill_audio()
+
+    def _remove(self):
+        if self.view.remove_epub():
+            self._fill_audio()
+
+    def _divide(self):
+        if self.view.divide_chapters():
+            self._fill_audio()
+
+    def _delete_audio(self):
+        files = [self.book.audio_files[i.row()] for i in self.audio.selectedIndexes()]
+        if files and self.view.delete_audio(files):
+            self._fill_audio()
+
+    def _save(self):
+        b = self.book
+        b.genre = self.genre.currentData() or "nonfiction"
+        b.style = self.style.currentData() or ""
+        v = self.keep.value()
+        b.default_keep = 0 if v == 0 else max(10, v)
+        b.instructions = self.instructions.toPlainText().strip()
+        for role, editor in self.voice_editors.items():
+            if self.voice_own[role].isChecked():
+                b.voices[role] = editor.profile()
+            else:
+                b.voices.pop(role, None)
+        b.save_meta()
+        self.accept()
+
+    def done(self, r):
+        for e in getattr(self, "voice_editors", {}).values():
+            e.shutdown()
+        super().done(r)
+
+
+def _ro_item(text: str, align=None, tip: str = "") -> QTableWidgetItem:
+    item = QTableWidgetItem(text)
+    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+    if align is not None:
+        item.setTextAlignment(align)
+    if tip:
+        item.setToolTip(tip)
+    return item
+
+
+RIGHT = Qt.AlignRight | Qt.AlignVCenter
+COL_NUM, COL_TITLE, COL_WORDS, COL_TARGET, COL_AUDIO, COL_ABR = range(6)
+
+
+class BookView(QWidget):
+    back = Signal()
+    files_dropped = Signal(object, list)        # Book, [Path]
+    open_summary = Signal(object)               # Book
+    changed = Signal()                          # files were added/deleted
+    play_chapter = Signal(object, object, str, bool)  # Book, Chapter, mode ("abridged"/"full"/"" = last used),
+                                                      # start over
+
+    def __init__(self, default_keep: int = 60):
+        super().__init__()
+        self.book: Book | None = None
+        self.chapters: list[Chapter] = []
+        self.app_keep = default_keep
+        self._parts_key, self._parts = None, []
+        self.thread: QThread | None = None
+        self.worker: AbridgeWorker | None = None
+        self.setAcceptDrops(True)
+
+        # title row
+        back = button("← Library")
+        back.clicked.connect(self.back)
+        self.title = QLabel()
+        self.title.setObjectName("DetailTitle")
+        self.title.setWordWrap(True)
+        self.meta = QLabel()
+        self.meta.setObjectName("Meta")
+        self.meta.setWordWrap(True)
+        self.meta.setTextFormat(Qt.RichText)
+        self.meta.linkActivated.connect(lambda link: self.show_gaps() if link == "gaps" else self.show_book_pass())
+        for lbl in (self.title, self.meta):
+            lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # never forces the window wider
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        titles.addWidget(self.title)
+        titles.addWidget(self.meta)
+        top = QHBoxLayout()
+        top.addWidget(back, 0, Qt.AlignTop)
+        top.addSpacing(12)
+        top.addLayout(titles, 1)
+
+        # action row
+        self.match_btn = button("Match text to audio", accent=True,
+                                tip="Find every chapter in the audiobook, so it can be read along and abridged")
+        self.match_btn.clicked.connect(self.match_all)
+        self.propose_btn = button("Propose targets…", tip="Claude reads the book and proposes a % per chapter")
+        self.propose_btn.clicked.connect(self.propose_dialog)
+        self.abridge_btn = button("Abridge selected", accent=True)
+        self.abridge_btn.clicked.connect(self.abridge_selected)
+        self.narrate_btn = button("Make audiobook…", tip="Read this book aloud with the narrator voice "
+                                  "(for a book without an audiobook)")
+        self.narrate_btn.clicked.connect(self.narrate_dialog)
+        self.play_btn = button("▶  Read && listen", accent=True)
+        self.play_btn.clicked.connect(self.resume_book)
+        self.summary_btn = button("✦  Summary")
+        self.summary_btn.clicked.connect(self.summary)
+        settings_btn = button("Book settings…", tip="Type, style, default target, instructions for Claude, files")
+        settings_btn.clicked.connect(self.settings_dialog)
+        folder_btn = button("Open folder")
+        folder_btn.clicked.connect(lambda: self.book and open_path(self.book.folder))
+        self.export_btn = button("Export EPUB…", tip="Save an EPUB with abridged, full or left-out chapters")
+        self.export_btn.clicked.connect(self.export_dialog)
+        top.addWidget(self.export_btn, 0, Qt.AlignTop)
+        top.addWidget(settings_btn, 0, Qt.AlignTop)
+        top.addWidget(folder_btn, 0, Qt.AlignTop)
+        actions = QHBoxLayout()
+        for b in (self.match_btn, self.propose_btn, self.abridge_btn, self.narrate_btn, self.play_btn,
+                  self.summary_btn):
+            actions.addWidget(b)
+        actions.addStretch(1)
+
+        # the table
+        t = self.table = QTableWidget(0, 6)
+        t.setHorizontalHeaderLabels(["#", "Chapter", "Words", "Target", "Audio", "Abridged"])
+        t.horizontalHeaderItem(COL_TARGET).setToolTip("Share of words to keep: ✎ set by you, ✦ proposed by Claude")
+        t.horizontalHeaderItem(COL_AUDIO).setToolTip("The chapter's full audio. Double-click to play it unabridged.")
+        t.horizontalHeaderItem(COL_ABR).setToolTip("The abridged version that plays (+N more versions). "
+                                                   "Double-click to play it.")
+        t.verticalHeader().hide()
+        t.setShowGrid(False)
+        t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        t.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        t.setWordWrap(False)
+        t.setTextElideMode(Qt.ElideRight)
+        header = t.horizontalHeader()
+        for c in range(t.columnCount()):
+            header.setSectionResizeMode(c, QHeaderView.Stretch if c == COL_TITLE else QHeaderView.ResizeToContents)
+        t.doubleClicked.connect(self._double_clicked)
+        t.setContextMenuPolicy(Qt.CustomContextMenu)
+        t.customContextMenuRequested.connect(self._chapter_menu)
+
+        self.hint = QLabel("Read & listen carries on where you left off in the book (▸). Double-click a chapter to "
+                           "resume that chapter: on Audio for the full one, on Abridged for the abridged one. "
+                           "Right-click for targets and starting over; Delete removes extra chapters.")
+        self.hint.setObjectName("DropHint")
+        self.hint.setWordWrap(True)
+        self.hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+        # status strip
+        self.status = QLabel()
+        self.status.setObjectName("Meta")
+        self.status.setWordWrap(True)                 # long messages wrap instead of running off the edge
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedWidth(160)
+        self.bar.hide()
+        self.stop_btn = button("Stop")
+        self.stop_btn.clicked.connect(lambda: self.worker and self.worker.stop())
+        self.stop_btn.hide()
+        status = QHBoxLayout()
+        status.addWidget(self.status, 1)
+        status.addWidget(self.bar)
+        status.addWidget(self.stop_btn)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 10)
+        layout.addLayout(top)
+        layout.addSpacing(6)
+        layout.addLayout(actions)
+        layout.addWidget(t, 1)
+        layout.addWidget(self.hint)
+        layout.addLayout(status)
+
+        QShortcut(QKeySequence.Delete, t, self.delete_selected_chapters)
+
+    # ------------------------------------------------------------ loading
+    def show_book(self, book: Book):
+        self.book = book
+        self.status.clear()
+        self.reload()
+
+    def set_app_keep(self, keep: int):
+        self.app_keep = keep
+        if self.book:
+            self._load_chapters()
+
+    @property
+    def default_keep(self) -> int:
+        return (self.book.default_keep if self.book else 0) or self.app_keep
+
+    def reload(self):
+        book = self.book
+        if not book:
+            return
+        book.refresh()
+        self.title.setText(book.display_title)
+        bm = book.store.book_map()
+        gaps = book.store.gap_count() if book.audio_files else 0
+        extras = [book.genre.capitalize()]
+        if book.style:
+            extras.append(book.style)
+        if book.instructions:
+            extras.append("your instructions")
+        from html import escape
+        accent = th.current().accent
+        self.meta.setText(" · ".join(x if x.startswith("<a ") else escape(x) for x in [
+            book.author,
+            "EPUB" if book.epub else "no EPUB",
+            (book.audio_summary() or "no audiobook") + (" (linked)" if book.is_linked else ""),
+            f"⚠ {len(book.missing)} linked file(s) not found: see Book settings" if book.missing else "",
+            ", ".join(extras),
+            (f'<a href="bookpass" style="color:{accent}">book pass: {bm["overall"]}% overall</a>' if bm else ""),
+            (f'<a href="gaps" style="color:{accent}">unmatched audio: {gaps}</a>' if gaps else ""),
+            book.store.usage_summary(),
+        ] if x))
+        tip = [book.epub.name if book.epub else ""]
+        if bm:
+            tip.append("Click “book pass” to read Claude's explanation.")
+        if book.instructions:
+            tip.append(f"Your instructions: {book.instructions}")
+        self.meta.setToolTip("\n\n".join(x for x in tip if x))
+        self._load_chapters()
+        self._update_resume_tip()
+        self.narrate_btn.setVisible(not book.audio_files and book.epub is not None)
+        self._update_buttons()
+
+    def _update_buttons(self):
+        book = self.book
+        try:
+            self.match_btn.setVisible(book.store.needs_matching())
+        except OSError:
+            self.match_btn.hide()
+        made = summary.exists(book)
+        self.summary_btn.setVisible(made or bool(self.chapters))
+        n = 0 if made else summary.started(book)
+        story = book.genre == "fiction"
+        self.summary_btn.setText("✦  Recap" if story else "✦  Summary")
+        self.summary_btn.setToolTip(
+            "Open the recap of the story so far" if story and made else
+            "Make a recap of the story that gives nothing away beyond where you've read" if story else
+            "Open the summary of this book's ideas" if made else
+            f"Carry on making the summary of this book's ideas ({n} chapters read so far)" if n else
+            "Make a summary of this book's ideas, with excerpts in the author's words")
+        self.summary_btn.setProperty("accent", made)
+        restyle(self.summary_btn)
+
+    def summary(self):
+        """Open the book's summary, or offer to make one."""
+        if not self.book:
+            return
+        if summary.exists(self.book):
+            self.open_summary.emit(self.book)
+        else:
+            self.make_summary()
+
+    def make_summary(self):
+        if not self.book or self.thread:
+            return
+        if not summary.reads(self.book):
+            self.status.setText("This book has no chapters to summarize.")
+            return
+        from .summary_view import SummaryDialog, SummaryWorker
+        dlg = SummaryDialog(self.book, self)
+        if dlg.exec() == QDialog.Accepted:
+            if dlg.kind.currentData() != self.book.genre:
+                self.book.genre = dlg.kind.currentData()
+                self.book.save_meta()
+                self.reload()
+            self._run(SummaryWorker(self.book, dlg.options(), dlg.fresh(), dlg.speak.isChecked(),
+                                    dlg.what.currentData()))
+
+    def _book_resume(self) -> tuple[Chapter, str, float] | None:
+        """Where the book was left off: (chapter, mode, seconds), or None if it was never played."""
+        store = self.book.store
+        stem = store.last_chapter()
+        ch = next((c for c in self.chapters if c.path.stem == stem), None)
+        if ch is None:
+            return None
+        mode = store.last_mode() or store.chapter_mode(ch) or "abridged"
+        if mode == "abridged" and store.active(ch) is None:
+            mode = "full"
+        key = "full" if mode == "full" else f"keep{store.active(ch)}"
+        if mode != "full" and Settings.load().bridge_mode == "voice" \
+                and bridge_audio.clips(self.book, ch, store.active(ch)) is not None:
+            key += "+voice"
+        return ch, mode, store.position(ch, key) or 0.0
+
+    def _update_resume_tip(self):
+        r = self._book_resume()
+        if r:
+            ch, mode, pos = r
+            at = "" if self.book.store.reading_place(ch) is not None and not pos else f", at {format_duration(pos)}"
+            self.play_btn.setToolTip(f"Resume the book: {ch.title}, {mode}{at}")
+        else:
+            self.play_btn.setToolTip("Start the book (or the selected chapter) in the player")
+
+    def resume_book(self):
+        """Read & listen: carry on where the book was left off."""
+        r = self._book_resume()
+        if r:
+            self.play_chapter.emit(self.book, r[0], r[1], False)
+            return
+        sel = self._selected_chapters() or self.chapters[:1]
+        if sel:
+            self.play_chapter.emit(self.book, sel[0], "", False)
+
+    def _audio_parts(self):
+        """The audiobook's parts (files, or chapters inside one file); cached while the files don't change."""
+        key = tuple(self.book.audio_files)
+        if key != self._parts_key:
+            self._parts_key, self._parts = key, (audio_parts(list(key)) if key else [])
+        return self._parts
+
+    def _chapter_audio(self, ch: Chapter, parts) -> tuple[float | None, str]:
+        """(seconds, tooltip) for a chapter's full audio: from its alignment, else by matching titles."""
+        files = self.book.audio_files
+        if self.book.store.no_audio(ch):
+            return None, ""
+        al = self.book.store.alignment(ch)
+        if al:
+            span = al.span
+            how = "narrated by AbridgeIt" if al.method.startswith("tts") else "matched to the text"
+            if al.method.endswith(":abridged"):
+                how += ", abridged text only"
+        else:
+            span = None
+            if len(parts) > 1:
+                try:
+                    md = ch.path.read_text(encoding="utf-8")
+                    headings = [p.text for p in paragraphs(md) if p.kind == "heading"]
+                except OSError:
+                    headings = []
+                span = locate.by_title(ch.title, headings, parts, files)
+            how = "found by chapter title; not matched to the text yet"
+        if not span:
+            return None, ""
+        where = ", ".join(f"{Path(al.files[s.file]).name if al else files[s.file].name} "
+                          f"{format_duration(s.start)}–{format_duration(s.end)}" for s in span)
+        return sum(s.end - s.start for s in span), f"{where} ({how})"
+
+    def _load_chapters(self):
+        selected = {c.path for c in self._selected_chapters()}
+        self.chapters = self.book.chapters()
+        store = self.book.store
+        parts = self._audio_parts()
+        audio: list[tuple[float | None, str]] = []
+        words: list[int] = []
+        muted = self.palette().placeholderText()
+        t = self.table
+        t.setRowCount(len(self.chapters))
+        for row, ch in enumerate(self.chapters):
+            last = ch.path.stem == store.last_chapter()
+            t.setItem(row, COL_NUM, _ro_item(("▸ " if last else "") + ch.number, tip="Where you left off" if last else ""))
+            t.setItem(row, COL_TITLE, _ro_item(ch.title, tip=ch.title))
+            t.setItem(row, COL_WORDS, _ro_item(f"{ch.words():,}", RIGHT))
+
+            target = store.target(ch)
+            if target:
+                manual = target.get("source") == "manual"
+                item = _ro_item(f"{target['keep']}% {'✎' if manual else '✦'}", Qt.AlignCenter,
+                                "Set by you" if manual else f"Claude: {target.get('reason', '')}")
+            else:
+                item = _ro_item(f"({self.default_keep}%)", Qt.AlignCenter, "No target: uses the book's default")
+                item.setForeground(muted)
+            t.setItem(row, COL_TARGET, item)
+
+            audio.append(self._chapter_audio(ch, parts))
+
+            t.setItem(row, COL_ABR, self._abridged_item(ch))
+            words.append(ch.words())
+            if ch.path in selected:
+                t.selectRow(row)
+        self._fill_audio_column(audio, words, sum(p.length for p in parts))
+        if not self.chapters:
+            self.status.setText("No chapters. Drop an EPUB on this window to add one." if not self.book.epub
+                                else "No chapters left. Book settings can extract them again.")
+
+    def _fill_audio_column(self, audio: list[tuple[float | None, str]], words: list[int], total: float):
+        """Known lengths as they are; the rest estimated from each chapter's share of the words in the
+        audio not yet accounted for (the audio files are parts, not chapters, so nothing says where a
+        chapter is until it's matched to the text)."""
+        store, muted = self.book.store, self.palette().placeholderText()
+        known = sum(sec for sec, _ in audio if sec)
+        unknown_words = sum(w for ch, (sec, _), w in zip(self.chapters, audio, words)
+                            if not sec and not store.no_audio(ch))
+        rate = max(0.0, total - known) / unknown_words if unknown_words and total else 0.0
+        for row, ((sec, tip), w) in enumerate(zip(audio, words)):
+            ch = self.chapters[row]
+            if store.no_audio(ch):
+                item = _ro_item("no audio", RIGHT, "Marked as not narrated: it isn't looked for in the audiobook, "
+                                "and can be read and abridged as text. Right-click → No audio to unmark it.")
+                item.setForeground(muted)
+            elif sec:
+                item = _ro_item(format_duration(sec), RIGHT, tip)
+                if not store.alignment(ch):
+                    item.setForeground(muted)
+            elif rate and w:
+                item = _ro_item("≈ " + format_duration(w * rate), RIGHT,
+                                "Estimated from the chapter's share of the book's words: the audiobook's files "
+                                "aren't split by chapter, so its exact place is found when the chapter is "
+                                "abridged or matched to the audio. Right-click → Match every chapter to the "
+                                "audio finds them all at once (it transcribes the audiobook once). Chapters "
+                                "the narrator skips, like an index, won't be found.")
+                item.setForeground(muted)
+            else:
+                item = _ro_item("—", RIGHT, "" if total else "No audio yet: Make audiobook… reads the book aloud.")
+                item.setForeground(muted)
+            self.table.setItem(row, COL_AUDIO, item)
+
+    def _abridged_item(self, ch: Chapter) -> QTableWidgetItem:
+        store = self.book.store
+        active = store.active(ch)
+        keeps = store.versions(ch)
+        v = store.version(ch, active) if active is not None else None
+        if not v:
+            return _ro_item("", Qt.AlignCenter)
+        share = v.words_kept / max(1, v.words_total)
+        text = f"{format_duration(v.seconds)} · {share:.0%}" if v.segments and not store.no_audio(ch) else f"{share:.0%}"
+        if v.issues:
+            text = "⚠ " + text
+        if len(keeps) > 1:
+            text += f"  +{len(keeps) - 1}"
+        voiced = v.bridges and bridge_audio.clips(self.book, ch, v.keep_percent) is not None
+        if voiced:
+            text = "🔊 " + text
+        tip = [f"{'Shows' if store.no_audio(ch) else 'Plays'} the {v.keep_percent}% version: kept {v.words_kept:,} of {v.words_total:,} words, "
+               f"{len(v.segments)} parts, {len(v.bridges)} bridges, {v.style or 'style ?'}"
+               + (f", {v.genre}" if v.genre else "") + "."]
+        if len(keeps) > 1:
+            tip.append("Other versions: " + ", ".join(f"{k}%" for k in keeps if k != active)
+                       + " (switch in the player)")
+        if v.bridges:
+            tip.append("🔊 Bridges are spoken." if voiced else
+                       "Bridges aren't spoken yet: right-click → Create TTS bridges.")
+        if v.instructions:
+            tip.append(f"Your instructions: {v.instructions}")
+        if v.issues:
+            tip.append("Rules still broken:\n" + "\n".join(f"⚠ {i}" for i in v.issues))
+        return _ro_item(text, RIGHT, "\n\n".join(tip))
+
+    # ------------------------------------------------------------ chapters
+    def _selected_chapters(self) -> list[Chapter]:
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        return [self.chapters[r] for r in rows if r < len(self.chapters)]
+
+    def _double_clicked(self, index):
+        if 0 <= index.row() < len(self.chapters):
+            mode = {COL_AUDIO: "full", COL_ABR: "abridged"}.get(index.column(), "")
+            self.play_chapter.emit(self.book, self.chapters[index.row()], mode, False)
+
+    def _play_selected(self, mode: str = "", start_over: bool = False):
+        sel = self._selected_chapters()
+        if sel:
+            self.play_chapter.emit(self.book, sel[0], mode, start_over)
+        else:
+            self.status.setText("Select a chapter to read and listen to.")
+
+    def _chapter_menu(self, pos):
+        sel = self._selected_chapters()
+        if not sel:
+            return
+        menu = QMenu(self)
+        menu.addAction("Resume playback", lambda: self._play_selected())
+        has_abr = self.book.store.active(sel[0]) is not None
+        menu.addAction("Resume abridged", lambda: self._play_selected("abridged")).setEnabled(has_abr)
+        menu.addAction("Resume full", lambda: self._play_selected("full"))
+        menu.addAction("Start chapter over", lambda: self._play_selected(start_over=True))
+        menu.addSeparator()
+        menu.addAction("Abridge to target", self.abridge_selected)
+        menu.addAction("Match text to audio only", self.match_selected).setEnabled(
+            any(not self.book.store.no_audio(c) for c in sel))
+        menu.addAction("Match every chapter to the audio", self.match_all)
+        if self.book.audio_files:
+            menu.addAction("Unmatched audio…", self.show_gaps)
+        speak = menu.addAction("Create TTS bridges", self.speak_selected)
+        speak.setToolTip("Make (or remake) the spoken bridges with the bridge voice from Settings")
+        why = bridge_audio.unavailable()
+        speak.setEnabled(not why and any(self.book.store.active(c) is not None
+                                          and not self.book.store.no_audio(c) for c in sel))
+        menu.addSeparator()
+        menu.addAction(f"Set target % for {len(sel)} chapter(s)…", self.set_target_dialog)
+        menu.addAction("Clear target", lambda: self._set_targets(sel, None))
+        menu.addSeparator()
+        menu.addAction("Open text in editor", lambda: open_path(sel[0].path))
+        abr = self.book.store.active_markdown(sel[0])
+        if abr and abr.exists():
+            menu.addAction("Open abridged text in editor", lambda: open_path(abr))
+        menu.addAction("Show in Explorer", lambda: show_in_explorer(sel[0].path))
+        menu.addSeparator()
+        if self.book.audio_files:
+            marked = all(self.book.store.no_audio(c) for c in sel)
+            mute = menu.addAction("No audio", lambda: self.set_no_audio(sel, not marked))
+            mute.setCheckable(True)
+            mute.setChecked(marked)
+        menu.addAction(f"Delete {len(sel)} chapter(s)", self.delete_selected_chapters)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def set_no_audio(self, chapters: list[Chapter], value: bool):
+        """Mark chapters as not narrated (or unmark them); their text and any timing are kept."""
+        self.book.store.set_no_audio(chapters, value)
+        self._load_chapters()
+        self.status.setText(f"{len(chapters)} chapter(s) marked as having no audio." if value else
+                            f"{len(chapters)} chapter(s) may be looked for in the audio again.")
+        self.changed.emit()
+        if not value:           # versions made as text alone meanwhile get their audio
+            store = self.book.store
+            unvoiced = [c for c in chapters if store.alignment(c)
+                        and any(not store.version(c, k).segments for k in store.versions(c))]
+            self._start_worker(unvoiced, None)
+
+    def show_gaps(self):
+        """Look for audio without text and list it."""
+        if not self.book or self.thread:
+            return
+        if not any(self.book.store.alignment(c) for c in self.chapters):
+            self.status.setText("No chapter is matched to the audio yet.")
+            return
+        self._run(GapWorker(self.book))
+
+    def match_selected(self):
+        self._start_worker([c for c in self._selected_chapters() if not self.book.store.no_audio(c)], None)
+
+    def delete_selected_chapters(self):
+        sel = self._selected_chapters()
+        if not sel:
+            return
+        names = "\n".join(f"  {c.path.stem}" for c in sel[:12]) + ("\n  …" if len(sel) > 12 else "")
+        if QMessageBox.question(self, "Delete chapters",
+                                f"Move {len(sel)} chapter file(s) to the Recycle Bin?\n\n{names}") \
+                != QMessageBox.Yes:
+            return
+        paths = []
+        for c in sel:
+            paths += [c.path, self.book.store.chapter_dir(c)]
+        trash(paths)
+        self.reload()
+        self.changed.emit()
+
+    # ------------------------------------------------------------ book settings & files
+    def export_dialog(self):
+        if not self.book:
+            return
+        if not self.book.epub:
+            self.status.setText("This book has no EPUB to export.")
+            return
+        from .export_dialog import ExportDialog
+        ExportDialog(self.book, Settings.load(), self).exec()
+
+    def settings_dialog(self):
+        if not self.book:
+            return
+        if BookSettingsDialog(self.book, self.app_keep, self).exec() == QDialog.Accepted:
+            self.reload()
+
+    def divide_chapters(self) -> bool:
+        """Offer to divide a book's far too long chapters, showing the new chapters first."""
+        from ..epub import read_chunks, word_count
+        if not self.book or not self.book.epub:
+            return False
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            now, new = read_chunks(self.book.epub), read_chunks(self.book.epub, True)
+        except Exception as exc:
+            now = new = []
+            error = str(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not new:
+            QMessageBox.warning(self, "Divide long chapters", error)
+            return False
+        if self.book.divided or len(new) == len(now):
+            QMessageBox.information(self, "Divide long chapters", "This book's chapters were already divided." if
+                                    self.book.divided else "No chapter of this book is long enough to need dividing.")
+            return False
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Divide long chapters: {self.book.display_title}")
+        note = QLabel(f"{len(now)} chapters would become {len(new)}. The chapters' timing and abridged versions, and any "
+                      "edits to the chapter files, go to the Recycle Bin; the book's transcript is kept. Chapter targets, "
+                      "saved places and any summary or recap belong to the old chapters and would need making again.")
+        note.setWordWrap(True)
+        table = QTableWidget(len(new), 2)
+        table.setHorizontalHeaderLabels(["New chapter", "Words"])
+        table.verticalHeader().hide()
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        for row, c in enumerate(new):
+            table.setItem(row, 0, QTableWidgetItem(c.title))
+            n = QTableWidgetItem(f"{word_count(c.text):,}")
+            n.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            table.setItem(row, 1, n)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        buttons.addButton("Divide", QDialogButtonBox.AcceptRole)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(note)
+        lay.addWidget(table, 1)
+        lay.addWidget(buttons)
+        dlg.resize(560, 560)
+        return dlg.exec() == QDialog.Accepted and self.reextract(divide=True)
+
+    def reextract(self, divide: bool | None = None) -> bool:
+        if not self.book or not self.book.epub:
+            return False
+        if not divide and self.chapters and QMessageBox.question(
+                self, "Re-extract chapters",
+                "Replace the chapter files with a fresh extraction from the EPUB?\n\n"
+                "The current chapter files (including any you edited), and the chapters' timing and "
+                "abridged versions, go to the Recycle Bin. Transcripts are kept, so matching the audio "
+                "again is quick.") != QMessageBox.Yes:
+            return False
+        try:
+            n = len(self.book.extract_chapters(replace=True, divide=divide))
+            self.status.setText(f"Extracted {n} chapters.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Extraction failed", str(exc))
+        self.reload()
+        self.changed.emit()
+        return True
+
+    def _epub_goes(self, title: str, question: str) -> bool:
+        """Say what goes with the book's EPUB, and ask."""
+        b = self.book
+        if self.thread:
+            QMessageBox.information(self, title, "Wait for the work in progress to finish, or stop it, first.")
+            return False
+        gone = []
+        if b.epub and not b.linked_epub:
+            gone.append("the EPUB in the book's folder")
+        if self.chapters:
+            gone.append(f"the {len(self.chapters)} chapter files (including any you edited)")
+        if any((b.store.root / "chapters").glob("*")):
+            n = b.abridged_count()
+            gone.append("the chapters' timing, narration and abridged versions" + (f" ({n})" if n else ""))
+        if (b.store.root / "summary").exists():
+            gone.append("the recap" if b.genre == "fiction" else "the summary")
+        text = question
+        if gone:
+            text += ("\n\nThese go to the Recycle Bin:\n" + "\n".join(f"  • {x}" for x in gone)
+                     + "\n\nYour places, targets and No audio marks are cleared too.")
+        if b.linked_epub:
+            text += "\n\nThe linked EPUB file itself is left where it is."
+        if b.audio_files:
+            text += "\n\nThe audiobook and its transcript stay, so matching again is quick."
+        return QMessageBox.question(self, title, text) == QMessageBox.Yes
+
+    def replace_epub(self) -> bool:
+        if not self.book:
+            return False
+        had = self.book.epub or self.book.linked_epub
+        start = str(Path(self.book.linked_epub["path"]).parent) if self.book.linked_epub else ""
+        f, _ = QFileDialog.getOpenFileName(self, f"EPUB for {self.book.display_title}", start, "EPUB (*.epub)")
+        if not f or (had and not self._epub_goes("Replace EPUB", f"Use {Path(f).name} for this book instead?")):
+            return False
+        error = ""
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            n = self.book.replace_epub(Path(f), Settings.load().import_mode)
+            self.status.setText(f"Extracted {n} chapters."
+                                + (" Next: match every chapter to the audio." if self.book.audio_files else ""))
+        except Exception as exc:
+            error = str(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if error:
+            QMessageBox.warning(self, "EPUB not replaced", error)
+        self.reload()
+        self.changed.emit()
+        return True
+
+    def remove_epub(self) -> bool:
+        if not self.book or not self._epub_goes("Remove EPUB", "Remove this book's EPUB?"):
+            return False
+        try:
+            self.book.remove_epub()
+        except Exception as exc:
+            QMessageBox.warning(self, "EPUB not removed", str(exc))
+        self.reload()
+        self.changed.emit()
+        return True
+
+    def delete_audio(self, files: list[Path]) -> bool:
+        names = "\n".join(f"  {f.name}" for f in files[:12]) + ("\n  …" if len(files) > 12 else "")
+        if self.book.linked_audio:
+            if QMessageBox.question(self, "Remove audio files",
+                                    f"Stop using {len(files)} audio file(s) in this book?\n"
+                                    f"The files themselves are left where they are.\n\n{names}") \
+                    != QMessageBox.Yes:
+                return False
+            self.book.unlink_audio(files)
+            self.reload()
+            self.changed.emit()
+            return True
+        if QMessageBox.question(self, "Delete audio files",
+                                f"Move {len(files)} audio file(s) to the Recycle Bin?\n\n{names}") \
+                != QMessageBox.Yes:
+            return False
+        trash(files)
+        self.reload()
+        self.changed.emit()
+        return True
+
+    # ------------------------------------------------------------ abridging
+    def abridge_selected(self):
+        sel = self._selected_chapters()
+        if not sel:
+            self.status.setText("Select one or more chapters to abridge.")
+            return
+        keeps = {c.path.stem: pipeline.chapter_keep(self.book, c, self.app_keep) for c in sel}
+        existing = [c for c in sel if keeps[c.path.stem] in self.book.store.versions(c)]
+        if existing and QMessageBox.question(
+                self, "Replace versions",
+                f"{len(existing)} of the selected chapters already have a version at their target. "
+                "Make those again?") != QMessageBox.Yes:
+            return
+        self._start_worker(sel, keeps)
+
+    def _start_worker(self, sel: list[Chapter], keeps: dict[str, int] | None, speak_only: bool = False):
+        if self.thread or not sel:
+            return
+        self._run(AbridgeWorker(self.book, sel, keeps, Settings.load(), speak_only))
+
+    def narrate_dialog(self):
+        if not self.book or self.thread:
+            return
+        from .. import bridge_audio as ba
+        why = ba.unavailable()
+        if why:
+            QMessageBox.information(self, "Make audiobook", why)
+            return
+        from .narrate_dialog import NarrateDialog
+        s = Settings.load()
+        dlg = NarrateDialog(self.book, s, self)
+        if dlg.exec() == QDialog.Accepted and dlg.chosen():
+            self._run(NarrateWorker(self.book, dlg.chosen(), s))
+
+    def match_all(self):
+        """Find every chapter in the audiobook (and time its sentences), so each shows its real length
+        and can be read and listened to. With audio not split by chapter, this transcribes it once."""
+        if not self.book:
+            return
+        store = self.book.store
+        todo = [c for c in self.chapters if not (store.chapter_dir(c) / "alignment.json").exists()
+                and not store.no_audio(c)]
+        if not todo:
+            store.set_matched_all()
+            self.status.setText("Every chapter is already matched to the audio.")
+            self.changed.emit()
+            return
+        if not self.book.audio_files:
+            self.status.setText("This book has no audiobook.")
+            return
+        if self.thread:
+            return
+        worker = AbridgeWorker(self.book, todo, None, Settings.load())
+        worker.mark_all = True
+        self._run(worker)
+
+    def speak_selected(self):
+        sel = [c for c in self._selected_chapters() if self.book.store.active(c) is not None
+               and not self.book.store.no_audio(c)]
+        if sel:
+            self._start_worker(sel, None, speak_only=True)
+
+    def _run(self, worker):
+        self._last_worker = worker
+        self.worker = worker
+        self.thread = QThread(self)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.progress.connect(self._on_progress)
+        self.worker.finished.connect(self._on_finished)
+        self.abridge_btn.setEnabled(False)
+        self.match_btn.setEnabled(False)
+        self.propose_btn.setEnabled(False)
+        self.bar.setValue(0)
+        self.bar.show()
+        self.stop_btn.show()
+        self.thread.start()
+
+    # ------------------------------------------------------------ targets
+    def _set_targets(self, chapters: list[Chapter], keep: int | None):
+        self.book.store.set_targets({c.path.stem: ({"keep": keep, "source": "manual"} if keep else None)
+                                     for c in chapters})
+        self._load_chapters()
+
+    def set_target_dialog(self):
+        sel = self._selected_chapters()
+        if not sel:
+            return
+        t = self.book.store.target(sel[0])
+        start = t["keep"] if t else self.default_keep
+        value, ok = QInputDialog.getInt(self, "Target", f"Keep what share of {len(sel)} chapter(s)?\n"
+                                        "100% keeps everything.", start, 10, 100, 5)
+        if ok:
+            self._set_targets(sel, value)
+
+    def propose_dialog(self):
+        if not self.book or self.thread or not self.chapters:
+            return
+        s = Settings.load()
+        manual = any(t.get("source") == "manual" for t in self.book.store.targets().values())
+        dlg = ProposeDialog(s, manual, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        lo, hi = sorted((dlg.lo.value(), dlg.hi.value()))
+        s.book_range_lo, s.book_range_hi = lo, hi
+        s.book_pass_model = dlg.model.text().strip() or s.book_pass_model
+        s.save()
+        self._run(ProposeWorker(self.book, lo, hi, s.book_pass_model, dlg.keep_manual.isChecked()))
+        self.bar.setRange(0, 0)                    # one long request: busy indicator
+        self.stop_btn.hide()
+
+    def show_book_pass(self):
+        """Claude's book pass in full: the overall share and why, then each chapter's share, reason and summary."""
+        bm = self.book.store.book_map() if self.book else None
+        if not bm:
+            return
+        from html import escape
+        rows = "".join(
+            f"<tr><td style='padding:4px 10px 4px 0; white-space:nowrap'><b>{escape(c.get('title', stem))}</b></td>"
+            f"<td style='padding:4px 10px; text-align:right; white-space:nowrap'>{c.get('keep', '')}%"
+            + (f"<br><span style='color:gray'>Claude: {c['proposed']}%</span>" if c.get('proposed') not in (None, c.get('keep')) else "")
+            + f"</td><td style='padding:4px 0'>{escape(c.get('reason', ''))}"
+            + (f"<br><span style='color:gray'>{escape(c['summary'])}</span>" if c.get("summary") else "")
+            + "</td></tr>"
+            for stem, c in bm.get("chapters", {}).items())
+        lo, hi = (bm.get("range") or ["?", "?"])[:2]
+        page = (f"<h2>{bm['overall']}% overall</h2>"
+                f"<p style='color:gray'>Your range {lo}–{hi}% · {escape(str(bm.get('model', '')))} · {bm.get('created', '')}"
+                + ("" if bm.get("full_text", True) else " · judged from excerpts (a long book)") + "</p>"
+                f"<p style='font-size:11pt'>{escape(bm.get('reasoning', ''))}</p>"
+                f"<h3>Chapters</h3><table width='100%'>{rows}</table>"
+                "<p style='color:gray'>Shares are rescaled from Claude's proposals so the book lands on the "
+                "overall figure; targets you set by hand stay as they were.</p>")
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Book pass: {self.book.display_title}")
+        view = QTextBrowser()
+        view.setHtml(page)
+        view.setOpenLinks(False)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.rejected.connect(dlg.reject)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(view, 1)
+        lay.addWidget(close)
+        dlg.resize(760, 640)
+        dlg.exec()
+
+    def _on_progress(self, msg: str, frac: float):
+        self.status.setText(msg)
+        self.bar.setValue(int(frac * 100))
+
+    def _on_finished(self, msg: str, ok: bool):
+        self.thread.quit()
+        self.thread.wait()
+        self.thread = self.worker = None
+        self.bar.hide()
+        self.bar.setRange(0, 100)
+        self.stop_btn.hide()
+        self.abridge_btn.setEnabled(True)
+        self.match_btn.setEnabled(True)
+        self.propose_btn.setEnabled(True)
+        first, _, rest = msg.partition("\n\n")
+        self.status.setText(first)
+        proposed = isinstance(self._last_worker, ProposeWorker)
+        self.reload()
+        if rest:
+            QMessageBox.warning(self, "AbridgeIt", rest)
+        worker = self._last_worker
+        if getattr(worker, "gaps", None) and worker.book.folder == self.book.folder:
+            from .gaps_dialog import GapsDialog
+            GapsDialog(self.book, worker.gaps, self).exec()
+        if getattr(worker, "made", False) and worker.book.folder == self.book.folder:
+            self.open_summary.emit(self.book)
+        missing = worker.missing if getattr(worker, "mark_all", False) else []
+        if missing and worker.book.folder == self.book.folder:
+            names = "\n".join(f"  {c.title}" for c in missing[:15]) + (
+                f"\n  …and {len(missing) - 15} more" if len(missing) > 15 else "")
+            if QMessageBox.question(self, "Chapters not in the audio",
+                                    f"Mark these {len(missing)} chapter(s) as having no audio?\n\n{names}\n\n"
+                                    "They can still be read and abridged as text, and they won't be looked for "
+                                    "again. Say No if any of them should be in the audiobook.") == QMessageBox.Yes:
+                self.set_no_audio(missing, True)
+        if ok:
+            self.changed.emit()
+            if proposed:
+                self.show_book_pass()
+
+    # ------------------------------------------------------------ drops
+    def dragEnterEvent(self, e):
+        if self.book and dropped_paths(e.mimeData()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = dropped_paths(e.mimeData())
+        if self.book and paths:
+            e.acceptProposedAction()
+            self.files_dropped.emit(self.book, paths)

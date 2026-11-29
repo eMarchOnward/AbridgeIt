@@ -1,0 +1,101 @@
+"""User settings, stored as JSON in %APPDATA%/AbridgeIt/settings.json."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+
+def settings_path() -> Path:
+    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
+    return Path(base) / "AbridgeIt" / "settings.json"
+
+
+@dataclass
+class Settings:
+    root_folder: str = ""
+    keep_percent: int = 60          # share of each chapter's words to keep
+    import_mode: str = "link"       # files dropped on the library: "link" (leave them), "move" or "copy"
+    theme: str = "Sand"
+    # abridging
+    claude_model: str = "opus"      # chapter plans (must be named: the lean CLI call skips user settings)
+    book_pass_model: str = "sonnet" # whole-book pass that proposes chapter targets (reads the whole book)
+    style: str = "Balanced"         # Faithful / Balanced / Condensed (styles.py)
+    bridge_voice: str = "author"    # "author" ("The author describes…") or "plain"
+    book_range_lo: int = 30         # last range used for "Propose targets"
+    book_range_hi: int = 50
+    # reader
+    reader_font: str = "Georgia"
+    reader_font_size: int = 15      # points
+    reader_line_height: int = 160   # percent of the font's line spacing
+    reader_width: int = 760         # max text column width, pixels
+    follow_style: str = "underline" # how the spoken sentence is marked: "underline", "highlight" or "none"
+    follow_color: str = ""          # its colour (#rrggbb); "" = the theme's
+    auto_scroll: bool = True        # keep the spoken sentence in view as the audio plays
+    # player
+    speed: float = 1.0
+    speed_step: float = 0.05
+    jump_back: int = 10             # seconds
+    jump_forward: int = 10
+    bridge_pause: float = 2.0       # seconds playback waits at bridge text (0 = no pause)
+    bridge_mode: str = "voice"      # abridged playback at a bridge: "voice" (spoken, when made) or "pause"
+    # AI
+    ai_provider: str = "claude"     # only Claude Code (claude -p) for now
+    # text-to-speech for bridges (epub2tts-kokoro; see bridge_audio.py)
+    tts_engine: str = "onnx"        # "onnx" or "torch" (Kokoro), "edge" (Microsoft, online)
+    tts_model_path: str = ""        # "" = epub2tts-kokoro's models folder
+    tts_voices_path: str = ""
+    tts_voice: str = "af_heart"
+    tts_blend_voice: str = ""       # second voice mixed in ("" = none)
+    tts_blend_amount: int = 0       # percent of the second voice
+    tts_edge_voice: str = "en-US-EmmaMultilingualNeural"
+    tts_speed: float = 1.0
+    tts_sentence_pause: float = 0.25
+    tts_clause_pause: float = 0.1
+    tts_phonemizer: str = "misaki"  # "misaki" or "espeak"
+    tts_dictionaries: list = field(default_factory=list)   # pronunciation dictionary files
+    tts_gap_before: float = 0.4     # silence before and after each spoken bridge, seconds
+    tts_gap_after: float = 0.5
+    tts_match_loudness: bool = True # bring each bridge to the narrator's loudness
+    tts_auto: bool = True           # speak the bridges right after abridging a chapter
+    narrator_voice: dict = field(default_factory=dict)   # narrator profile (voices.py); {} = its defaults
+    pinned: bool = False            # player window kept on top of other windows
+    global_hotkeys: bool = True     # while pinned, the player's keys work from any program (Windows)
+    hotkey_modifier: str = "ctrl"   # "ctrl", "alt" or "ctrl+alt" for those global keys
+    media_keys: bool = False        # while pinned, also the keyboard's Play/Pause, Previous, Next keys
+    dict_pause: bool = True         # pause playback while a word's definition is open
+    library_sort: str = "played"    # library order: "played", "added", "title" or "author"
+    export_dir: str = ""            # last folder an abridged EPUB was exported to
+    export_audio: bool = False      # export with synced audio (EPUB 3 Media Overlays)
+    settings_version: int = 2
+    main_geometry: str = ""         # the library window's size and place (Qt geometry, base64)
+    summary_geometry: str = ""      # the summary window's
+    player_geometry: str = ""       # the player window's size and place (Qt geometry, base64)
+
+    @classmethod
+    def load(cls) -> "Settings":
+        path = settings_path()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return cls()
+        known = {f.name for f in fields(cls)}
+        s = cls(**{k: v for k, v in data.items() if k in known})
+        s.claude_model = s.claude_model or "opus"           # the lean CLI call needs a named model
+        s.book_pass_model = s.book_pass_model or "sonnet"
+        if data.get("settings_version", 1) < 2:
+            s.settings_version = 2
+            s.import_mode = "link"          # linking didn't exist before; it's the default now
+        if s.theme == "dark":       # the first scaffolding's only theme; Sand is the default now
+            s.theme = "Sand"
+        return s
+
+    def save(self) -> None:
+        path = settings_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+
+    @property
+    def root(self) -> Path | None:
+        return Path(self.root_folder) if self.root_folder else None

@@ -1,0 +1,211 @@
+"""Find in the page (Ctrl+F), in the player and the summary window."""
+from __future__ import annotations
+
+import unicodedata
+from typing import Callable
+
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QTextBrowser, QTextEdit, QWidget
+
+from .common import button
+
+MANY = 2000              # more matches than this aren't all marked
+
+
+def fold(text: str) -> str:
+    """The text without case or accents, curly quotes made straight. As long as the text in UTF-16 units, which
+    is how Qt counts positions."""
+    out = []
+    for ch in text:
+        if ch in "’‘":
+            ch = "'"
+        elif ch in "“”":
+            ch = '"'
+        elif ch in "   \n":
+            ch = " "
+        elif ord(ch) > 0xFFFF:
+            ch = "��"
+        elif ord(ch) > 127:
+            ch = unicodedata.normalize("NFKD", ch)[0].lower()[:1] or ch
+        else:
+            ch = ch.lower()
+        out.append(ch)
+    return "".join(out)
+
+
+def places(text: str, query: str) -> list[int]:
+    """Where the query is in a folded text. A phrase may run over a line's end."""
+    q = fold(query)
+    out, i = [], text.find(q) if q.strip() else -1
+    while i >= 0:
+        out.append(i)
+        i = text.find(q, i + len(q))
+    return out
+
+
+class Findable(QTextBrowser):
+    """A page whose find marks live beside its own highlighting."""
+
+    def __init__(self):
+        super().__init__()
+        self._own: list = []
+        self._found: list = []
+        self.finding = False          # the find bar is open: the page doesn't follow the audio
+
+    def setExtraSelections(self, selections):
+        self._own = list(selections)
+        super().setExtraSelections(self._own + self._found)
+
+    def set_found(self, selections):
+        self._found = list(selections)
+        super().setExtraSelections(self._own + self._found)
+
+
+class FindBar(QWidget):
+    def __init__(self, page: Findable, window: QWidget, prefer: Callable[[str], int | None] = lambda q: None,
+                 elsewhere: Callable[[str], str] = lambda q: ""):
+        """prefer(query): a position whose match to start at. elsewhere(query): a note on matches not shown."""
+        super().__init__()
+        self.page, self.prefer, self.elsewhere = page, prefer, elsewhere
+        self.setObjectName("ReaderBar")
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.matches: list[int] = []
+        self.current = -1
+        self._length = 0
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText("Find on this page")
+        self.edit.setClearButtonEnabled(True)
+        self.edit.setMaximumWidth(320)
+        self.edit.textChanged.connect(lambda _: self._search(True))
+        self.edit.installEventFilter(self)
+        self.count = QLabel()
+        self.count.setObjectName("Meta")
+        prev = button("‹", tip="Previous (Shift+F3)")
+        prev.clicked.connect(lambda: self.step(-1))
+        nxt = button("›", tip="Next (F3)")
+        nxt.clicked.connect(lambda: self.step(1))
+        close = button("✕", flat=True, tip="Close (Esc)")
+        close.clicked.connect(self.close_bar)
+        for b in (prev, nxt, close):
+            b.setFocusPolicy(Qt.NoFocus)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 6, 14, 6)
+        lay.addWidget(self.edit, 1)
+        lay.addWidget(prev)
+        lay.addWidget(nxt)
+        lay.addWidget(self.count)
+        lay.addStretch(1)
+        lay.addWidget(close)
+        self.hide()
+        page.viewport().installEventFilter(self)
+        self._again = QTimer(self)                   # the page was drawn anew: find again, without moving it
+        self._again.setSingleShot(True)
+        self._again.setInterval(0)
+        self._again.timeout.connect(lambda: self._search(False))
+        page.document().contentsChanged.connect(self._changed)
+        QShortcut(QKeySequence.Find, window, self.open)
+        QShortcut(QKeySequence(Qt.Key_F3), window, lambda: self.step(1))
+        QShortcut(QKeySequence(Qt.SHIFT | Qt.Key_F3), window, lambda: self.step(-1))
+
+    def open(self):
+        selected = self.page.textCursor().selectedText().strip()
+        self.show()
+        self.page.finding = True
+        if selected and len(selected) < 80:
+            self.edit.setText(selected)
+        self.edit.setFocus()
+        self.edit.selectAll()
+        self._search(False)
+
+    def close_bar(self):
+        self.hide()
+        self.page.finding = False
+        self.page.set_found([])
+        self.edit.clearFocus()
+
+    def toggle(self):
+        self.close_bar() if self.isVisible() else self.open()
+
+    def eventFilter(self, obj, e):
+        if obj is self.edit and e.type() == QEvent.KeyPress:
+            if e.key() == Qt.Key_Escape:
+                self.close_bar()
+                return True
+            if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+                self.step(-1 if e.modifiers() & Qt.ShiftModifier else 1)
+                return True
+        elif e.type() == QEvent.MouseButtonPress and obj is not self.edit:
+            self.edit.clearFocus()                   # back to the player's keys
+        return False
+
+    def _changed(self):
+        if self.isVisible():
+            self._again.start()
+
+    def _search(self, move: bool):
+        query = self.edit.text()
+        at = self.matches[self.current] if 0 <= self.current < len(self.matches) else -1
+        self._length = len(fold(query))
+        self.matches = places(fold(self.page.toPlainText()), query)
+        self.current = -1
+        if self.matches and move:
+            start = self.prefer(query)
+            if start is None:
+                start = self.page.cursorForPosition(self.page.viewport().rect().topLeft()).position()
+            self.current = next((i for i, m in enumerate(self.matches) if m >= start), 0)
+            self._show()
+        elif at in self.matches:
+            self.current = self.matches.index(at)
+        self._mark()
+
+    def step(self, d: int):
+        if not self.isVisible():
+            self.open()
+            if not self.edit.text():
+                return
+        if not self.matches:
+            return
+        if self.current < 0:
+            top = self.page.cursorForPosition(self.page.viewport().rect().topLeft()).position()
+            after = next((i for i, m in enumerate(self.matches) if m >= top), 0)
+            self.current = after if d > 0 else (after - 1) % len(self.matches)
+        else:
+            self.current = (self.current + d) % len(self.matches)
+        self._show()
+        self._mark()
+
+    def _cursor(self, at: int) -> QTextCursor:
+        c = QTextCursor(self.page.document())
+        c.setPosition(at)
+        c.setPosition(at + self._length, QTextCursor.KeepAnchor)
+        return c
+
+    def _show(self):
+        c = QTextCursor(self.page.document())
+        c.setPosition(self.matches[self.current])
+        top, h = self.page.cursorRect(c).top(), self.page.viewport().height()
+        if top < h * 0.08 or top > h * 0.85:
+            sb = self.page.verticalScrollBar()
+            sb.setValue(sb.value() + top - int(h * 0.35))
+
+    def _mark(self):
+        marks = []
+        for i, at in enumerate(self.matches[:MANY]):
+            if i != self.current:
+                marks.append(self._selection(at, QColor(255, 196, 0, 80)))
+        if self.current >= 0:
+            marks.append(self._selection(self.matches[self.current], QColor(255, 140, 0, 190)))
+        self.page.set_found(marks)
+        query = self.edit.text()
+        n = len(self.matches)
+        text = "" if not query.strip() else "Not found" if not n else \
+            f"{self.current + 1} of {n}" if self.current >= 0 else f"{n} found"
+        more = self.elsewhere(query) if query.strip() else ""
+        self.count.setText(" · ".join(x for x in (text, more) if x))
+
+    def _selection(self, at: int, color: QColor):
+        s = QTextEdit.ExtraSelection()
+        s.cursor = self._cursor(at)
+        s.format.setBackground(color)
+        return s

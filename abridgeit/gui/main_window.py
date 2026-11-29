@@ -1,0 +1,361 @@
+"""Main window: header bar; library and book pages in a stack; settings dialog. The player has its own window."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QSizePolicy, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QSpinBox,
+                               QStackedWidget, QVBoxLayout, QWidget, QApplication)
+
+from .. import styles, summary
+from ..audio import AUDIO_EXTS
+from ..library import Book, ImportReport, add_to_book, import_paths, scan_library, trash
+from ..settings import Settings
+from . import theme as th
+from .book_view import BookView
+from .common import WindowMemory, button, open_path, show_in_explorer
+from .library_view import LibraryView
+from .player_view import PlayerWindow
+from .settings_dialog import SettingsDialog
+
+AUDIO_GLOBS = " ".join(f"*{e}" for e in sorted(AUDIO_EXTS))
+AUDIO_FILTER = f"Audio ({AUDIO_GLOBS})"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, settings: Settings):
+        super().__init__()
+        self.settings = settings
+        self.setWindowTitle("AbridgeIt")
+        self.setMinimumWidth(520)
+        self.memory = WindowMemory(self, settings, "main_geometry", (1100, 760))
+        # F1 anywhere in the app (library, book page, player, dialogs): the Keyboard & mouse sheet
+        from PySide6.QtGui import QKeySequence, QShortcut
+        self._help = QShortcut(QKeySequence(Qt.Key_F1), self, context=Qt.ApplicationShortcut)
+        self._help.activated.connect(self.show_shortcuts)
+
+        # header
+        title = QLabel("AbridgeIt")
+        title.setObjectName("AppTitle")
+        subtitle = QLabel("your abridged library")
+        subtitle.setObjectName("AppSubtitle")
+        self.brand_labels = (title, subtitle)     # the library folder shows as their tooltip
+        brand = QVBoxLayout()
+        brand.setSpacing(0)
+        brand.addWidget(title)
+        brand.addWidget(subtitle)
+
+        refresh = button("↻ Refresh")
+        refresh.clicked.connect(self.refresh)
+        open_root = button("Open folder")
+        open_root.clicked.connect(lambda: self.settings.root and open_path(self.settings.root))
+        add = button("Add books…", accent=True)
+        add.clicked.connect(self.add_books_dialog)
+        help_btn = button("?", tip="Keyboard & mouse (F1)")
+        help_btn.clicked.connect(self.show_shortcuts)
+        settings_btn = button("Settings", accent=True)
+        settings_btn.clicked.connect(self.edit_settings)
+
+        header = QWidget()
+        header.setObjectName("Header")
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(16, 10, 16, 10)
+        hl.addLayout(brand)
+        hl.addStretch(1)
+        for b in (refresh, open_root, add, settings_btn, help_btn):
+            hl.addWidget(b)
+
+        # pages
+        self.library = LibraryView(settings.library_sort)
+        self.library.sort_changed.connect(self._sort_changed)
+        self.library.open_book.connect(self.open_book)
+        self.library.import_files.connect(self.import_files)
+        self.library.add_files_to_book.connect(self.add_files_to_book)
+        self.library.book_menu.connect(self.book_menu)
+        self.library.play_book.connect(self.play_book)
+        self.library.open_summary.connect(self.open_summary)
+        self.library.match_book.connect(lambda book: (self.open_book(book), self.book_view.match_all()))
+
+        self.book_view = BookView(settings.keep_percent)
+        self.book_view.back.connect(self.show_library)
+        self.book_view.files_dropped.connect(self.add_files_to_book)
+        self.book_view.play_chapter.connect(self.open_player)
+        self.book_view.open_summary.connect(self.open_summary)
+
+        self.player: PlayerWindow | None = None     # created on first use
+        self.summary = None                         # SummaryWindow, the same
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.library)
+        self.stack.addWidget(self.book_view)
+
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(header)
+        cl.addWidget(self.stack, 1)
+        self.header = header
+        self.setCentralWidget(central)
+
+        self.refresh()
+
+    # ------------------------------------------------------------ library
+    def refresh(self):
+        root = self.settings.root
+        title, subtitle = self.brand_labels
+        subtitle.setText("your abridged library" if root else "choose a library folder in Settings")
+        for lbl in self.brand_labels:
+            lbl.setToolTip(f"Library folder: {root}" if root else "")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            books = scan_library(root) if root else []
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.library.set_books(books, root)
+        if self.stack.currentWidget() is self.book_view:
+            self.book_view.reload()
+
+    def _ensure_player(self):
+        if self.player is None:
+            self.player = PlayerWindow(self.settings)
+            self.player.view.theme_changed.connect(self.set_theme)
+            self.player.view.style_changed.connect(lambda: self.summary and self.summary.apply_style())
+            self.player.view.back_to_summary.connect(self._back_to_summary)
+            self.player.closed.connect(self._player_closed)
+
+    def open_summary(self, book: Book):
+        from .summary_view import SummaryWindow
+        if self.summary is None:
+            self.summary = SummaryWindow(self.settings)
+            self.summary.theme_changed.connect(self.set_theme)
+            self.summary.style_changed.connect(lambda: self.player and self.player.view.apply_style())
+            self.summary.open_in_book.connect(self._open_in_book)
+            self.summary.redo_requested.connect(self._make_summary)
+            self.summary.deleted.connect(lambda _: self.refresh())
+            self.summary.narrate_requested.connect(self._narrate_summary)
+            self.summary.brief_requested.connect(self._make_brief)
+            self.summary.stop_requested.connect(self._stop_narrating)
+        self.summary.open_book(book)
+
+    def _make_summary(self, book: Book):
+        self.open_book(book)
+        self.raise_()
+        self.activateWindow()
+        self.book_view.make_summary()
+
+    def _narrate_summary(self, book: Book, items):
+        """Narrate a summary as the book page's job, with its progress in the summary's window too."""
+        if self.book_view.thread:
+            QMessageBox.information(self.summary, "Narrate summary", "AbridgeIt is busy with another job. "
+                                    "Try again when it's finished.")
+            return
+        from .summary_view import SpeechWorker
+        self._summary_job(book, SpeechWorker(book, Settings.load(), items))
+
+    def _make_brief(self, book: Book, options):
+        if self.book_view.thread:
+            QMessageBox.information(self.summary, "Brief", "AbridgeIt is busy with another job. "
+                                    "Try again when it's finished.")
+            return
+        from .summary_view import SummaryWorker
+        self._summary_job(book, SummaryWorker(book, options, what="brief"))
+
+    def _summary_job(self, book: Book, worker):
+        self.open_book(book)
+        worker.progress.connect(self.summary.narrating)
+        worker.finished.connect(self.summary.narrated)
+        self.summary.narrating_book = book
+        self.book_view._run(worker)
+
+    def _stop_narrating(self):
+        if self.book_view.worker:
+            self.book_view.worker.stop()
+
+    def _open_in_book(self, book: Book, stem: str, sid: int):
+        ch = next((c for c in book.chapters() if c.path.stem == stem), None)
+        if ch is None:
+            QMessageBox.information(self, "Open in book", "That chapter was deleted from AbridgeIt.")
+            return
+        self._ensure_player()
+        self.player.open_at(book, ch, sid)
+
+    def _back_to_summary(self):
+        if self.summary is not None and self.summary.data:
+            self.player.view.engine.pause()
+            self.summary.show()
+            self.summary.raise_()
+            self.summary.activateWindow()
+
+    def open_player(self, book: Book, chapter, mode: str = "", start_over: bool = False):
+        self._ensure_player()
+        self.player.open_chapter(book, chapter, mode, start_over)
+
+    def _player_closed(self):
+        if self.stack.currentWidget() is self.book_view:
+            self.book_view.reload()            # the active version may have changed
+        else:                                  # its progress and order (not while the app is closing)
+            QTimer.singleShot(0, lambda: self.isVisible() and self.refresh())
+
+    def set_theme(self, name: str):
+        self.settings.theme = name
+        self.settings.save()
+        th.apply(QApplication.instance(), name)
+        if self.player:
+            self.player.view.apply_style()
+        if self.summary:
+            self.summary.apply_style()
+        self.refresh()
+
+    def closeEvent(self, e):
+        if self.player and self.player.isVisible():
+            self.player.close()
+        if self.summary and self.summary.isVisible():
+            self.summary.close()
+        super().closeEvent(e)
+
+    def show_library(self):
+        self.stack.setCurrentWidget(self.library)
+        self.refresh()
+
+    def open_book(self, book: Book):
+        self.book_view.show_book(book)
+        self.stack.setCurrentWidget(self.book_view)
+
+    def _need_root(self) -> Path | None:
+        root = self.settings.root
+        if root and root.is_dir():
+            return root
+        QMessageBox.information(self, "Choose a library folder",
+                                "Choose a library folder first; each book gets its own folder inside it.")
+        self.edit_settings()
+        root = self.settings.root
+        return root if root and root.is_dir() else None
+
+    def _report(self, report: ImportReport):
+        self.refresh()
+        if report.messages:
+            QMessageBox.information(self, "Import", "\n".join(report.messages))
+
+    def _busy(self, fn, *args) -> ImportReport | None:
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            return fn(*args)
+        except Exception as exc:
+            QMessageBox.warning(self, "Import failed", str(exc))
+            return None
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def import_files(self, paths: list[Path]):
+        root = self._need_root()
+        if not root:
+            return
+        report = self._busy(import_paths, root, paths, self.settings.import_mode)
+        if report:
+            self._report(report)
+
+    def add_files_to_book(self, book: Book, paths: list[Path]):
+        report = self._busy(add_to_book, book, paths, self.settings.import_mode)
+        if report:
+            self._report(report)
+
+    def add_books_dialog(self):
+        if not self._need_root():
+            return
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Add EPUBs or audiobook files", "", f"Books (*.epub {AUDIO_GLOBS});;EPUB (*.epub);;{AUDIO_FILTER}")
+        if files:
+            self.import_files([Path(f) for f in files])
+
+    def book_menu(self, book: Book, pos):
+        menu = QMenu(self)
+        menu.addAction("Open", lambda: self.open_book(book))
+        menu.addAction("Read && listen", lambda: (self.open_book(book), self.book_view.resume_book()))
+        if summary.exists(book):
+            menu.addAction("Recap" if book.genre == "fiction" else "Summary", lambda: self.open_summary(book))
+        else:
+            menu.addAction("Create recap…" if book.genre == "fiction" else "Create summary…", lambda: self._make_summary(book)).setEnabled(bool(book.chapters()))
+        match = menu.addAction("Match every chapter to the audio",
+                               lambda: (self.open_book(book), self.book_view.match_all()))
+        match.setEnabled(bool(book.audio_files and book.epub))
+        export = menu.addAction("Export EPUB…", lambda: (self.open_book(book), self.book_view.export_dialog()))
+        export.setEnabled(book.epub is not None)
+        propose = menu.addAction("Propose targets…", lambda: (self.open_book(book), self.book_view.propose_dialog()))
+        propose.setEnabled(book.epub is not None)
+        menu.addSeparator()
+        add_epub = menu.addAction("Add EPUB…", lambda: self._pick_for_book(book, "epub"))
+        add_epub.setEnabled(book.epub is None)
+        add_audio = menu.addAction("Add audiobook files…", lambda: self._pick_for_book(book, "audio"))
+        add_folder = menu.addAction("Add audiobook folder…", lambda: self._pick_for_book(book, "folder"))
+        add_audio.setEnabled(not book.audio_files)
+        add_folder.setEnabled(not book.audio_files)
+        menu.addSeparator()
+        menu.addAction("Show in Explorer", lambda: show_in_explorer(book.folder))
+        if book.missing:
+            menu.addAction("Locate missing files…", lambda: self.locate_files(book))
+        menu.addAction("Move to Recycle Bin…", lambda: self.delete_book(book))
+        menu.exec(pos)
+
+    def _pick_for_book(self, book: Book, kind: str):
+        if kind == "epub":
+            f, _ = QFileDialog.getOpenFileName(self, f"EPUB for {book.display_title}", "", "EPUB (*.epub)")
+            paths = [Path(f)] if f else []
+        elif kind == "audio":
+            fs, _ = QFileDialog.getOpenFileNames(self, f"Audiobook for {book.display_title}", "", AUDIO_FILTER)
+            paths = [Path(f) for f in fs]
+        else:
+            d = QFileDialog.getExistingDirectory(self, f"Audiobook folder for {book.display_title}")
+            paths = [Path(d)] if d else []
+        if paths:
+            self.add_files_to_book(book, paths)
+
+    def locate_files(self, book: Book):
+        """Re-link a book whose linked files moved: pick one, and the rest are looked for beside it."""
+        first = Path(book.missing[0])
+        start = next((str(p) for p in first.parents if p.exists()), "")
+        f, _ = QFileDialog.getOpenFileName(
+            self, f"Where is {first.name} now?", start,
+            f"Book files (*.epub {AUDIO_GLOBS});;All files (*)")
+        if not f:
+            return
+        still = book.relink(Path(f))
+        if still:
+            QMessageBox.information(self, "Locate files", "Still missing:\n\n" + "\n".join(still[:12]))
+        self.refresh()
+
+    def show_shortcuts(self):
+        from .shortcuts import ShortcutsDialog
+        ShortcutsDialog.show_for(self.settings, self)
+
+    def _sort_changed(self, key: str):
+        self.settings.library_sort = key
+        self.settings.save()
+
+    def play_book(self, book: Book):
+        """The card's play button: resume the book in the player, staying on the library page."""
+        self.book_view.show_book(book)
+        self.book_view.resume_book()
+
+    def delete_book(self, book: Book):
+        if QMessageBox.question(
+                self, "Delete book",
+                f"Move “{book.display_title}” and everything in its folder to the Recycle Bin?\n\n{book.folder}"
+                + ("\n\nLinked files (your original EPUB and audiobook) are left where they are."
+                   if book.is_linked else "")) \
+                != QMessageBox.Yes:
+            return
+        trash([book.folder])
+        self.show_library()
+
+    # ------------------------------------------------------------ settings
+    def edit_settings(self):
+        dlg = SettingsDialog(self.settings, self)
+        if dlg.exec() == QDialog.Accepted:
+            dlg.apply()
+            self.book_view.set_app_keep(self.settings.keep_percent)
+            if self.player:
+                self.player.view.engine.gap = self.settings.bridge_pause
+                self.player.refresh_pin()
+            self.set_theme(self.settings.theme)

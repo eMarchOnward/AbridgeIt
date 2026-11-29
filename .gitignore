@@ -1,0 +1,15 @@
+# Python and tools
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# libmpv is downloaded separately (see README: Playback)
+vendor/mpv/*.dll
+
+# Experiment outputs: audiobook audio and transcripts
+experiments/out/
+
+# Made by make_shortcut.py
+*.lnk
