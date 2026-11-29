@@ -135,7 +135,7 @@ The player opens in its own window, which remembers its size; it can be as narro
 
 **Finding books:** the search box at the top of the library (Ctrl+F; Esc clears) shows only books whose title or author contain every word typed. **Sort** orders them by **Recently played** (when you last pressed play; books never played go last), **Recently added** (when the book was imported; kept in `book.json`, and for older books taken from their folder's creation date), **Title A–Z** (ignoring "The", "A", "An") or **Author A–Z**. The choice is remembered.
 
-**Books you've read:** right-click a book → **Mark as read** takes it out of the library list without deleting anything: its summary or recap, abridged versions, place and settings all stay. Its card says **✓ Read**. **Show read** (beside the count, once a book is marked) lists them again, and is remembered; a search finds them either way. **Mark as unread** puts a book back. The mark is kept in the book's `state.json`.
+**Archiving books:** right-click a book → **Archive** takes it out of the library list without deleting anything: its summary or recap, abridged versions, place and settings all stay. Use it for books you've finished, or ones you've put aside. Its card says **Archived**. **Show archived** (beside the count, once a book is archived) lists them again, and is remembered; a search finds them either way. **Unarchive** puts a book back. The mark is kept in the book's `state.json`.
 
 **Adding books:**
 

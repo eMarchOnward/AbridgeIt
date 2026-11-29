@@ -65,7 +65,7 @@ class Settings:
     hotkey_modifier: str = "ctrl"   # "ctrl", "alt" or "ctrl+alt" for those global keys
     media_keys: bool = False        # while pinned, also the keyboard's Play/Pause, Previous, Next keys
     dict_pause: bool = True         # pause playback while a word's definition is open
-    library_show_read: bool = False # list books marked as read too
+    library_show_archived: bool = False   # list archived books too
     library_sort: str = "played"    # library order: "played", "added", "title" or "author"
     export_dir: str = ""            # last folder an abridged EPUB was exported to
     export_audio: bool = False      # export with synced audio (EPUB 3 Media Overlays)
@@ -88,6 +88,8 @@ class Settings:
         if data.get("settings_version", 1) < 2:
             s.settings_version = 2
             s.import_mode = "link"          # linking didn't exist before; it's the default now
+        if "library_show_read" in data:     # the option's first name
+            s.library_show_archived = bool(data["library_show_read"])
         if s.theme == "dark":       # the first scaffolding's only theme; Sand is the default now
             s.theme = "Sand"
         return s

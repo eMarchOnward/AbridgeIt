@@ -42,14 +42,20 @@ def test_reading_place(tmp_path):
     assert store.reading_place(chs[1]) is None
 
 
-def test_read_mark(tmp_path):
+def test_archive(tmp_path):
     root = tmp_path / "lib"
     root.mkdir()
     import_paths(root, [make_epub(tmp_path / "book.epub")], "copy")
     book = Book.load(next(root.iterdir()))
-    assert not book.store.is_read()
-    book.store.set_read(True)
-    book.store.forget_text()                       # a new EPUB doesn't change whether it's been read
-    assert Book.load(book.folder).store.is_read()
-    book.store.set_read(False)
-    assert not book.store.is_read()
+    assert not book.store.is_archived()
+    book.store.set_archived(True)
+    book.store.forget_text()                       # a new EPUB doesn't change whether it's archived
+    assert Book.load(book.folder).store.is_archived()
+    book.store.set_archived(False)
+    assert not book.store.is_archived()
+    state = book.store._state()
+    state["read_on"] = 1                           # marked before it was called archiving
+    book.store._save_state(state)
+    assert book.store.is_archived()
+    book.store.set_archived(False)
+    assert not book.store.is_archived()

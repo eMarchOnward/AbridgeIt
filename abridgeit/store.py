@@ -332,16 +332,18 @@ class BookStore:
             state.pop("finished", None)
         self._save_state(state)
 
-    # a book marked as read: kept, with its summary and everything else, but out of the library's way
-    def is_read(self) -> bool:
-        return bool(self._state().get("read_on"))
+    # an archived book: kept, with its summary and everything else, but out of the library's way
+    def is_archived(self) -> bool:
+        state = self._state()
+        return bool(state.get("archived_on") or state.get("read_on"))       # read_on: its first name
 
-    def set_read(self, value: bool) -> None:
+    def set_archived(self, value: bool) -> None:
         state = self._state()
         if value:
-            state["read_on"] = round(time.time())
+            state["archived_on"] = round(time.time())
         else:
-            state.pop("read_on", None)
+            state.pop("archived_on", None)
+        state.pop("read_on", None)
         self._save_state(state)
 
     def has_audio(self, chapters: list[Chapter]) -> bool:

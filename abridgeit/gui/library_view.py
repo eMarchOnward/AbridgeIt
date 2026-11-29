@@ -41,9 +41,9 @@ class BookCard(QFrame):
         except OSError:
             self._needs_matching = False
         try:
-            self.read = book.store.is_read()
+            self.archived = book.store.is_archived()
         except OSError:
-            self.read = False
+            self.archived = False
         try:
             self._progress = book.store.progress(book.chapters())
         except (OSError, ValueError):
@@ -148,7 +148,7 @@ class BookCard(QFrame):
     def _meta_text(self) -> str:
         b = self.book
         t = th.current()
-        bits = [f'<span style="color:{t.ok}">✓ Read</span>'] if self.read else []
+        bits = [f'<span style="color:{t.muted}">Archived</span>'] if self.archived else []
         if b.author:
             bits.append(b.author)
         chapters = b.chapters()
@@ -177,9 +177,9 @@ class BookCard(QFrame):
             bits.append(f'<span style="color:{t.ok}">{done} abridged</span>')
         return " · ".join(bits)
 
-    def set_read(self, value: bool):
-        self.book.store.set_read(value)
-        self.read = value
+    def set_archived(self, value: bool):
+        self.book.store.set_archived(value)
+        self.archived = value
         self.meta.setText(self._meta_text())
 
     # -- interaction
@@ -226,11 +226,11 @@ class LibraryView(QWidget):
     open_summary = Signal(object)
 
     sort_changed = Signal(str)
-    show_read_changed = Signal(bool)
+    show_archived_changed = Signal(bool)
 
     SORTS = {"played": "Recently played", "added": "Recently added", "title": "Title A–Z", "author": "Author A–Z"}
 
-    def __init__(self, sort: str = "played", show_read: bool = False):
+    def __init__(self, sort: str = "played", show_archived: bool = False):
         super().__init__()
         self.setAcceptDrops(True)
         self.cards: list[BookCard] = []
@@ -247,16 +247,16 @@ class LibraryView(QWidget):
         self.sort.currentIndexChanged.connect(lambda _: (self._apply(), self.sort_changed.emit(self.sort.currentData())))
         self.count = QLabel()
         self.count.setObjectName("Meta")
-        self.show_read = QCheckBox("Show read")
-        self.show_read.setChecked(show_read)
-        self.show_read.setToolTip("Also list the books you've marked as read (right-click a book → Mark as read). "
+        self.show_archived = QCheckBox("Show archived")
+        self.show_archived.setChecked(show_archived)
+        self.show_archived.setToolTip("Also list archived books (right-click a book → Archive). "
                                   "A search finds them either way.")
-        self.show_read.toggled.connect(lambda on: (self._apply(), self.show_read_changed.emit(on)))
+        self.show_archived.toggled.connect(lambda on: (self._apply(), self.show_archived_changed.emit(on)))
         bar = QHBoxLayout()
         bar.setContentsMargins(16, 12, 16, 0)
         bar.addWidget(self.search, 1)
         bar.addWidget(self.count)
-        bar.addWidget(self.show_read)
+        bar.addWidget(self.show_archived)
         bar.addWidget(QLabel("Sort"))
         bar.addWidget(self.sort)
         QShortcut(QKeySequence.Find, self, lambda: (self.search.setFocus(), self.search.selectAll()))
@@ -330,7 +330,7 @@ class LibraryView(QWidget):
         words = self.search.text().lower().split()
 
         def matches(card) -> bool:
-            if card.read and not (words or self.show_read.isChecked()):
+            if card.archived and not (words or self.show_archived.isChecked()):
                 return False
             hay = f"{card.book.display_title} {card.book.author}".lower()
             return all(w in hay for w in words)
@@ -353,24 +353,24 @@ class LibraryView(QWidget):
             card.setVisible(ok)
             shown += ok
         self.list_layout.addStretch(1)
-        read = sum(c.read for c in cards)
-        self.show_read.setVisible(bool(read))
+        archived = sum(c.archived for c in cards)
+        self.show_archived.setVisible(bool(archived))
         if words:
             self.count.setText(f"{shown} of {len(cards)}")
         else:
-            n = len(cards) - read
-            hidden = "" if self.show_read.isChecked() or not read else f" · {read} read"
+            n = len(cards) - archived
+            hidden = "" if self.show_archived.isChecked() or not archived else f" · {archived} archived"
             self.count.setText(f"{n} book{'s' * (n != 1)}{hidden}")
-        self.no_match.setText("Every book is marked as read. Tick Show read to see them." if not words else
+        self.no_match.setText("Every book is archived. Tick Show archived to see them." if not words else
                               f"No books match “{self.search.text().strip()}”.")
         self.no_match.setVisible(not shown)
 
-    def set_read(self, book: Book, value: bool):
+    def set_archived(self, book: Book, value: bool):
         card = next((c for c in self.cards if c.book.folder == book.folder), None)
         if card is None:
-            book.store.set_read(value)
+            book.store.set_archived(value)
             return
-        card.set_read(value)
+        card.set_archived(value)
         self._apply()
 
     def dragEnterEvent(self, e):
