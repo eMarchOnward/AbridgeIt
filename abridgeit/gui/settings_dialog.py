@@ -141,7 +141,7 @@ class SettingsDialog(QDialog):
         self.follow.setToolTip("Colours are in the player's Aa menu")
         self.bridge_mode = _combo({"voice": "Speak it with the bridge voice", "pause": "Pause so I can read it"},
                                   s.bridge_mode)
-        self.bridge_pause = _spin(0, 15, int(round(s.bridge_pause)), " s")
+        self.bridge_pause = _dspin(0, 15, s.bridge_pause, 0.5, " s", 1)
         self.bridge_pause.setSpecialValueText("No pause")
         form = QFormLayout()
         form.addRow("Jump back (←)", self.jump_back)

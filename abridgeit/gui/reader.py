@@ -20,7 +20,7 @@ MANUAL_SCROLL_HOLD = 6.0      # seconds auto-scroll waits after the reader scrol
 
 
 class ReaderView(Findable):
-    sentence_clicked = Signal(int)        # Ctrl+click: jump there
+    sentence_clicked = Signal(int)        # Alt+click: jump there
     word_lookup = Signal(str, object)     # double-click: the word, and where (global QPoint) to show it
 
     def __init__(self):
@@ -257,8 +257,8 @@ class ReaderView(Findable):
     # ------------------------------------------------------------ clicks
     def mouseReleaseEvent(self, e):
         super().mouseReleaseEvent(e)
-        if e.button() != Qt.LeftButton or not (e.modifiers() & Qt.ControlModifier):
-            return                                   # a plain click does nothing: Ctrl+click jumps
+        if e.button() != Qt.LeftButton or not (e.modifiers() & Qt.AltModifier):
+            return                                   # a plain click does nothing: Alt+click jumps
         pos = self.cursorForPosition(e.position().toPoint()).position()
         for sid, (a, b) in self.spans.items():
             if a <= pos <= b:
@@ -267,7 +267,7 @@ class ReaderView(Findable):
 
     def mouseDoubleClickEvent(self, e):
         """Double-click a word to look it up (the whole word: "don't", "well-known", "cats’")."""
-        if e.button() != Qt.LeftButton or e.modifiers() & Qt.AltModifier:
+        if e.button() != Qt.LeftButton or e.modifiers() & (Qt.ControlModifier | Qt.AltModifier):
             return super().mouseDoubleClickEvent(e)
         c = self.cursorForPosition(e.position().toPoint())
         text, at = c.block().text(), c.positionInBlock()

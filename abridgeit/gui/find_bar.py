@@ -53,12 +53,12 @@ class Findable(QTextBrowser):
         self._own: list = []
         self._found: list = []
         self.finding = False          # the find bar is open: the page doesn't follow the audio
-        self._hand: tuple[float, int] | None = None    # Alt+drag: (mouse y, scroll value) where it began
+        self._hand: tuple[float, int] | None = None    # Ctrl+drag: (mouse y, scroll value) where it began
         self._hand_cursor = None
 
-    # Alt+drag moves the page with the mouse, like Acrobat's hand; it stops when the mouse does.
+    # Ctrl+drag moves the page with the mouse, like Acrobat's hand; it stops when the mouse does.
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton and e.modifiers() & Qt.AltModifier:
+        if e.button() == Qt.LeftButton and e.modifiers() & Qt.ControlModifier:
             self._hand = (e.position().y(), self.verticalScrollBar().value())
             self._hand_cursor = self.viewport().cursor()
             self.viewport().setCursor(Qt.ClosedHandCursor)
@@ -85,8 +85,8 @@ class Findable(QTextBrowser):
         super().mouseReleaseEvent(e)
 
     def mouseDoubleClickEvent(self, e):
-        if e.modifiers() & Qt.AltModifier:
-            self.mousePressEvent(e)       # a quick second Alt+press is another grab, not a word to look up
+        if e.modifiers() & Qt.ControlModifier:
+            self.mousePressEvent(e)       # a quick second Ctrl+press is another grab, not a word to look up
             return
         super().mouseDoubleClickEvent(e)
 

@@ -27,7 +27,7 @@ from .playback import create_engine
 from .reader import Block, ReaderView
 from .reading_options import ReadingOptions
 
-BRIDGE_PAUSES = [0, 1, 2, 3, 5, 8]
+BRIDGE_PAUSES = [0, 1, 1.5, 2, 3, 5, 8]
 
 def bridge_sid(index: int) -> int:
     """The reader's id for a bridge block (sentence ids are 0 and up)."""
@@ -283,6 +283,10 @@ class PlayerView(ReadingOptions, QWidget):
                                  lambda sec=sec: self._set_bridge_pause(sec))
             a.setCheckable(True)
             a.setChecked(abs(self.settings.bridge_pause - sec) < 0.01)
+        if all(abs(self.settings.bridge_pause - sec) >= 0.01 for sec in BRIDGE_PAUSES):
+            a = pauses.addAction(f"{self.settings.bridge_pause:g} seconds (Settings → Playback)")
+            a.setCheckable(True)
+            a.setChecked(True)
         if self.store and self.engine.can_skip_silences():
             kind = self.engine.skip_kind() or "audiobook"
             a = m.addAction("Skip silences in this book" + ("" if kind == "audiobook" else " (Kokoro narration)")

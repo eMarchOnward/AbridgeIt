@@ -37,10 +37,10 @@ def _sections(settings) -> list[tuple[str, list[tuple[str, str]]]]:
             ("Scroll the text", f"Look around; following the audio pauses for a few seconds"),
         ]),
         ("Player: the text", [
-            ("Ctrl+click a sentence", "Jump there and play"),
-            ("Ctrl+click a bridge", "Hear the bridge again (when it's spoken)"),
+            ("Alt+click a sentence", "Jump there and play"),
+            ("Alt+click a bridge", "Hear the bridge again (when it's spoken)"),
             ("Double-click a word", "Its dictionary entry and pronunciation; playback pauses while it's open"),
-            ("Alt+drag", "Move the page up or down with the mouse, like a hand"),
+            ("Ctrl+drag", "Move the page up or down with the mouse, like a hand"),
             ("Ctrl++ / Ctrl+-", "Larger / smaller text (also in Aa, with the font)"),
             ("Esc or click elsewhere", "Close the word's entry"),
             ("Ctrl+F, F3 / Shift+F3", "Find in the chapter, next / previous match; Esc closes"),
@@ -49,9 +49,9 @@ def _sections(settings) -> list[tuple[str, list[tuple[str, str]]]]:
         ("Summary", [
             ("Space, ← / →, ↑ / ↓", "Play / pause, jump, faster / slower, as in the player"),
             ("F2", "Skip silences on / off in this book's Kokoro narration"),
-            ("Ctrl+click a sentence", "Play from there (when the summary is narrated)"),
+            ("Alt+click a sentence", "Play from there (when the summary is narrated)"),
             ("Ctrl++ / Ctrl+-", "Larger / smaller text, as in the player"),
-            ("Page Up / Page Down, mouse wheel, Alt+drag", "Scroll"),
+            ("Page Up / Page Down, mouse wheel, Ctrl+drag", "Scroll"),
             ("Ctrl+F, F3 / Shift+F3", "Find on the page, next / previous match (a person's entry comes first)"),
         ]),
         ("Library", [

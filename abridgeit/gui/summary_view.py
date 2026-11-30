@@ -966,7 +966,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
 
     def eventFilter(self, obj, e):
         if obj is self.page.viewport() and e.type() == QEvent.MouseButtonRelease and self.track \
-                and e.button() == Qt.LeftButton and e.modifiers() & Qt.ControlModifier:
+                and e.button() == Qt.LeftButton and e.modifiers() & Qt.AltModifier:
             pos = self.page.cursorForPosition(e.position().toPoint()).position()
             known = [(p, n) for n, p in enumerate(self.at) if p >= 0]
             i = bisect.bisect_right(known, (pos, len(self.at))) - 1
