@@ -135,16 +135,30 @@ def prepare_chapter(book: Book, ch: Chapter, progress: Progress = _noop,
                            "probably not narrated (front matter, notes…), or the EPUB and audiobook differ here.")
 
     progress("Matching the text to the audio…", 0.4)
-    from .align import note_times
+    from .align import moved_passages, note_times
     times = rough_times(body, heard)
     by_id = dict(zip((s.id for s in body), times))
+    # passages read somewhere else than printed (boxes read at the chapter's end): placed where they're read
+    moved, missed = moved_passages(body, heard)
+    if missed and (more := _after(book, ch, span, lengths)):
+        # not in the chapter's audio: perhaps just after it, where finding the chapter by its words stopped
+        longer = heard + heard_in(more)
+        more_moved, more_missed = moved_passages(body, longer)
+        if more_missed < missed:
+            heard, moved = longer, more_moved
+            times = rough_times(body, heard)
+            by_id = dict(zip((s.id for s in body), times))
+            ends = [t[2] for t in [*by_id.values(), *moved.values()] if t and t[0] == span[-1].file]
+            if ends and max(ends) > span[-1].end:
+                span = [*span[:-1], Segment(span[-1].file, span[-1].start, min(more[0].end, max(ends) + 0.5))]
+    by_id.update(moved)
     by_id.update(note_times(sents, [by_id.get(s.id) for s in sents], heard))
     times = [by_id.get(s.id) for s in sents]
     al = Alignment(
         files=[book.file_ref(f) for f in files],
         span=span,
         sentences=[Sentence(s.id, s.para, s.text, s.kind, *(t if t else (None, None, None)),
-                            note=s.note, refs=list(s.refs))
+                            note=s.note, refs=list(s.refs), moved=s.id in moved)
                    for s, t in zip(sents, times)],
         method=f"whisper-{WHISPER_MODEL}",
         located=how,
@@ -163,6 +177,27 @@ def _time_versions(book: Book, ch: Chapter, al: Alignment, progress: Progress, s
         if v is not None and not v.segments:
             v.segments = refine_cuts(book, al, v.keep, progress, should_stop)
             book.store.save_version_data(ch, v)
+
+
+AFTER_SECONDS = 900.0           # how far past a chapter's audio a passage read out of place is looked for
+
+
+def _after(book: Book, ch: Chapter, span: list[Segment], lengths: list[float]) -> list[Segment] | None:
+    """The audio just after the chapter's, in the same file, up to the next chapter matched there."""
+    last = span[-1]
+    end = min(lengths[last.file], last.end + AFTER_SECONDS)
+    files = book.audio_files
+    for c in book.chapters():
+        if c.path == ch.path:
+            continue
+        al = book.store.alignment(c)
+        if not al or not al.span:
+            continue
+        paths = book.resolve_audio(al.files)
+        for s in al.span:
+            if s.file < len(paths) and paths[s.file] == files[last.file] and s.end > last.end:
+                end = min(end, max(last.end, s.start))
+    return [Segment(last.file, last.end, end)] if end - last.end >= 20 else None
 
 
 WORDS_PER_SECOND = 2.6          # typical narration, for sanity-checking a stretch's length
@@ -367,26 +402,25 @@ def refine_cuts(book: Book, al: Alignment, keep: list[list[int]], progress: Prog
     # the chapter's own sentences (footnotes come after them and aren't abridged) that were heard
     rough = {s.id: (s.file, s.start, s.end) for s in sents if s.start is not None and s.kind != "note"}
     timed = sorted(rough)
+    moved = {s.id for s in sents if s.moved}
+    # a kept run that holds a passage read elsewhere plays in pieces: before it, it, after it
+    keep = [piece for a, b in keep for piece in _split_moved(a, b, moved)]
     try:
         from .align import CtcAligner
         aligner = CtcAligner()
     except Exception:                       # torch/transformers not installed: rough times only
         aligner = None
-    cache: dict[int, tuple[float, float]] = {}
+    cache: dict[tuple, tuple[float, float]] = {}
 
-    def boundary(x: int) -> tuple[float, float]:
-        """(stop, resume) for the cut between sentence x and x+1."""
-        if x in cache:
-            return cache[x]
-        # the nearest heard sentence on each side: some lines (a pull quote, a name) aren't read aloud
-        n = bisect.bisect_right(timed, x)
-        li, ri = timed[n - 1] if n else None, timed[n] if n < len(timed) else None
+    def pair(li: int | None, ri: int | None, near: bool = False) -> tuple[float, float]:
+        """(stop, resume) for a cut between two heard sentences. near: only if they're read one after the
+        other (within a few seconds); otherwise each side ends or starts by its own times."""
+        if (li, ri) in cache:
+            return cache[li, ri]
         l, r = rough.get(li), rough.get(ri)
-        if not l or not r or l[0] != r[0]:
-            stop = (l[2] + 0.3) if l else span_start[1]
-            resume = max(0.0, r[1] - 0.3) if r else span_end[1]
-            cache[x] = (stop, resume)
-            return cache[x]
+        if not l or not r or l[0] != r[0] or (near and not 0 <= r[1] - l[2] < 5):
+            cache[li, ri] = ((l[2] + 0.3) if l else span_start[1], max(0.0, r[1] - 0.3) if r else span_end[1])
+            return cache[li, ri]
         if aligner:
             ls = Sent(sents[li].id, sents[li].para, sents[li].kind, sents[li].text)
             rs = Sent(sents[ri].id, sents[ri].para, sents[ri].kind, sents[ri].text)
@@ -395,8 +429,36 @@ def refine_cuts(book: Book, al: Alignment, keep: list[list[int]], progress: Prog
             from .audiotools import decode, pauses
             end, start = l[2], r[1]
             gaps = pauses(decode(files[l[0]], end - 1.5, start + 1.5), end - 1.5)
-        cache[x] = cut_between(end, start, gaps)
-        return cache[x]
+        cache[li, ri] = cut_between(end, start, gaps)
+        return cache[li, ri]
+
+    def read_next_to(i: int, step: int) -> int | None:
+        """The passage read elsewhere that's heard just after (step 1) or before (-1) sentence i, if there's
+        one before the chapter's audio ends (or after it starts); else None."""
+        if not moved or i in moved:
+            return None
+        here = rough[i]
+        near = [j for j in moved if j in rough and rough[j][0] == here[0]
+                and (rough[j][1] >= here[2] if step > 0 else rough[j][2] <= here[1])]
+        if not near:
+            return None
+        j = min(near, key=lambda j: abs(rough[j][1] - here[2]) if step > 0 else abs(here[1] - rough[j][2]))
+        # only if nothing of the chapter's own text is read between them
+        lo, hi = sorted((here[1], rough[j][1]))
+        between = [k for k in rough if k not in moved and k != i and rough[k][0] == here[0] and lo < rough[k][1] < hi]
+        return None if between else j
+
+    def boundary(x: int) -> tuple[float, float]:
+        """(stop, resume) for the cut between sentence x and x+1."""
+        # the nearest heard sentence on each side: some lines (a pull quote, a name) aren't read aloud
+        n = bisect.bisect_right(timed, x)
+        li, ri = timed[n - 1] if n else None, timed[n] if n < len(timed) else None
+        if li is None or ri is None or (li in moved) == (ri in moved):
+            return pair(li, ri)
+        # a passage read elsewhere on one side: each side is cut against what's read next to it
+        after_l = next((i for i in timed[n:] if (i in moved) == (li in moved)), None)
+        before_r = next((i for i in reversed(timed[:n]) if (i in moved) == (ri in moved)), None)
+        return pair(li, after_l, True)[0], pair(before_r, ri, True)[1]
 
     span_start = (al.span[0].file, al.span[0].start)
     span_end = (al.span[-1].file, al.span[-1].end)
@@ -412,10 +474,14 @@ def refine_cuts(book: Book, al: Alignment, keep: list[list[int]], progress: Prog
             continue
         if a == 0:
             f0, t0 = span_start
+            if (before := read_next_to(heard[0], -1)) is not None:       # a passage read elsewhere comes first
+                t0 = pair(before, heard[0], True)[1]
         else:
             f0, t0 = rough[heard[0]][0], boundary(a - 1)[1]
             done += 1
-        if b == last:
+        if b == last and (after := read_next_to(heard[-1], 1)) is not None:
+            f1, t1 = rough[heard[-1]][0], pair(heard[-1], after, True)[0]   # it's read after the chapter's end
+        elif b == last:
             f1, t1 = span_end
         else:
             f1, t1 = rough[heard[-1]][0], boundary(b)[0]
@@ -423,6 +489,15 @@ def refine_cuts(book: Book, al: Alignment, keep: list[list[int]], progress: Prog
         progress("Placing the cuts precisely…", 0.75 + 0.24 * done / n_cuts)
         out += _split_by_file(f0, t0, f1, t1, al.span, [rough.get(i) for i in range(a, b + 1)])
     return [s for s in out if s.length > 0.05]
+
+
+def _split_moved(a: int, b: int, moved: set[int]) -> list[tuple[int, int]]:
+    out, start = [], a
+    for i in range(a + 1, b + 1):
+        if (i in moved) != (i - 1 in moved):
+            out.append((start, i - 1))
+            start = i
+    return [*out, (start, b)]
 
 
 def _split_by_file(f0, t0, f1, t1, span: list[Segment], run_times) -> list[Segment]:

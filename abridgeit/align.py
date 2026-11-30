@@ -121,6 +121,92 @@ def without_unread_captions(sents: list[Sent], heard: list[Word]) -> list[Sent]:
     return [s for s in sents if s.para not in unread]
 
 
+MOVED_WORDS = 80        # a passage read out of place has at least this many words
+MOVED_SHARE = 0.6       # and nearly all of them are heard together, in order, in narration nothing else matched
+_STRAY = 3              # matching words in a row below this are chance, not a match
+
+
+def moved_passages(sents: list[Sent], heard: list[Word]) -> tuple[dict[int, tuple[int, float, float] | None], int]:
+    """Times for passages the narrator reads somewhere else than the book prints them (a box read at the
+    end of the chapter, say). Matching in order leaves such a passage without audio and its audio without
+    text; here each run of paragraphs left over is looked for in the stretches of narration left over, and
+    placed only if almost all its words are there. A chapter matched cleanly has no such runs: nothing
+    changes. Returns {sentence id: (file, start, end)} for the passages placed, and how many passages
+    were left over but not found."""
+    book: list[tuple[str, int]] = []
+    for i, s in enumerate(sents):
+        book += [(w, i) for w, _ in norm_words(s.text)]
+    heard_tok: list[tuple[str, Word]] = []
+    for hw in heard:
+        heard_tok += [(w, hw) for w, _ in norm_words(hw.w)]
+    if not book or not heard_tok:
+        return {}, 0
+    sm = difflib.SequenceMatcher(None, [w for w, _ in book], [w for w, _ in heard_tok], autojunk=False)
+    book_hit, heard_hit = [False] * len(book), [False] * len(heard_tok)
+    for a, b, size in sm.get_matching_blocks():
+        if size >= _STRAY:
+            book_hit[a:a + size] = [True] * size
+            heard_hit[b:b + size] = [True] * size
+
+    # paragraphs whose words weren't heard in order, in runs
+    paras: dict[int, list[int]] = {}
+    for k, (_, i) in enumerate(book):
+        paras.setdefault(sents[i].para, []).append(k)
+    order = list(dict.fromkeys(s.para for s in sents))
+    runs, cur = [], []
+    for p in order:
+        ks = paras.get(p, [])
+        if ks and sum(book_hit[k] for k in ks) < 0.3 * len(ks):
+            cur.append(p)
+        elif ks:
+            if cur:
+                runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    runs = [r for r in runs if sum(len(paras[p]) for p in r) >= MOVED_WORDS]
+    if not runs:
+        return {}, 0
+
+    # stretches of narration nothing was matched to
+    left: list[tuple[int, int]] = []
+    j = 0
+    while j < len(heard_tok):
+        if heard_hit[j]:
+            j += 1
+            continue
+        k = j
+        while k < len(heard_tok) and not heard_hit[k]:
+            k += 1
+        if k - j >= MOVED_WORDS * MOVED_SHARE:
+            left.append((j, k))
+        j = k
+
+    out: dict[int, tuple[int, float, float] | None] = {}
+    missed = 0
+    for run in runs:
+        ids = [i for i, s in enumerate(sents) if s.para in run]
+        words = [book[k][0] for p in run for k in paras[p]]
+        best, where = 0.0, None
+        for j, k in left:
+            got = [w for w, _ in heard_tok[j:k]]
+            m = difflib.SequenceMatcher(None, words, got, autojunk=False)
+            blocks = [b for b in m.get_matching_blocks() if b.size >= _STRAY]
+            share = sum(b.size for b in blocks) / len(words)
+            if share > best:
+                # just the part of the stretch where it's read (two boxes can be read one after the other)
+                best, where = share, (max(j, j + blocks[0].b - 10), min(k, j + blocks[-1].b + blocks[-1].size + 10))
+        if best < MOVED_SHARE or where is None:
+            missed += 1
+            continue
+        j, k = where
+        stretch = list({id(w): w for _, w in heard_tok[j:k]}.values())     # each heard word once
+        run_sents = [sents[i] for i in ids]
+        for i, t in zip(ids, rough_times(run_sents, stretch)):
+            out[sents[i].id] = t                   # None: not heard (its in-order guess would be wrong)
+    return out, missed
+
+
 def match_rate(sents: list[Sent], heard: list[Word]) -> float:
     book = [w for s in sents for w, _ in norm_words(s.text)]
     got = [w for hw in heard for w, _ in norm_words(hw.w)]

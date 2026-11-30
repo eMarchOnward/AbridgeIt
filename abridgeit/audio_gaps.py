@@ -171,11 +171,12 @@ def find_gaps(book: Book) -> list[Gap]:
         words = words_in(span)
         if not words:
             continue
-        # footnotes read aloud aren't part of the running text
-        notes = [(where[s.file], s.start, s.end) for s in al.sentences if s.kind == "note" and s.start is not None]
+        # footnotes read aloud, and passages read elsewhere than printed, aren't part of the running text
+        apart = lambda s: s.kind == "note" or s.moved
+        notes = [(where[s.file], s.start, s.end) for s in al.sentences if apart(s) and s.start is not None]
         words = [w for w in words if not any(f == w.file and a <= w.start < b for f, a, b in notes)]
         toks, owner = _norm(words)
-        text = [t for s in al.sentences if s.kind != "note" for t, _ in norm_words(s.text)]
+        text = [t for s in al.sentences if not apart(s) for t, _ in norm_words(s.text)]
         for i, j in unmatched_runs(text, toks):
             first, last = owner[i], owner[j - 1]
             a, b = offsets[first.file] + first.start, offsets[last.file] + last.end

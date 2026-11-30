@@ -58,6 +58,7 @@ class Sentence:
     end: float | None = None
     note: str = ""                # a note's sentences: the note's id
     refs: list = field(default_factory=list)   # the notes this sentence cites
+    moved: bool = False           # read aloud somewhere else than printed (a box read at the chapter's end)
 
 
 @dataclass

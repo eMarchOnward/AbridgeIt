@@ -3,7 +3,8 @@
 The reader gives a range for the whole book (e.g. 30–50%). Claude picks the overall share
 within it (lower for a padded book, higher for a dense one), a share for each chapter, and a
 short summary of each. Code then rescales the chapter shares so their word-weighted total hits
-Claude's overall figure, leaving targets the reader set by hand untouched.
+Claude's overall figure, leaving targets the reader set by hand untouched. Chapters marked No audio
+(notes, an index…) are left out altogether, so the range is of what's listened to.
 
 The summaries are saved as the book map and given to every chapter plan as context.
 """
@@ -89,9 +90,10 @@ def rescale(words: list[int], proposed: list[float], fixed: list[bool], overall:
 def propose_targets(book: Book, lo: int, hi: int, model: str = "", keep_manual: bool = True,
                     progress: Callable[[str, float], None] = lambda *_: None) -> dict:
     store = book.store
-    chapters = book.chapters()
+    chapters = [c for c in book.chapters() if not store.no_audio(c)]     # their targets stay as they are
     if not chapters:
-        raise ValueError("This book has no chapters.")
+        raise ValueError("This book has no chapters to propose targets for (all are marked No audio)."
+                         if book.chapters() else "This book has no chapters.")
     current = store.targets()
     texts = [_chapter_text(c) for c in chapters]
     words = [word_count(t) for t in texts]

@@ -321,3 +321,68 @@ def test_numbers_keep_their_ends_and_footnote_marks_go():
     text = " ".join(s.text for s in sents)
     assert "$100,000 in" in text and "2.5 points" in text and "1,709 today." in text
     assert "3" not in text and "”4" not in text and "12" not in text
+
+
+def test_book_pass_leaves_out_no_audio_chapters(tmp_path, monkeypatch):
+    import json
+    import abridgeit.bookpass as bp
+    from abridgeit.library import Book, import_paths
+    from test_library import make_epub
+    root = tmp_path / "lib"
+    root.mkdir()
+    import_paths(root, [make_epub(tmp_path / "book.epub")], "copy")
+    book = Book.load(next(root.iterdir()))
+    ch1, ch2, ch3 = book.chapters()
+    book.store.set_no_audio([ch3], True)
+    prompts = []
+
+    def fake(prompt, *a, **k):
+        prompts.append(prompt)
+        return json.dumps({"overall": 40, "chapters": [{"id": "C1", "keep": 30}, {"id": "C2", "keep": 50}]})
+    monkeypatch.setattr(bp, "ask_claude", fake)
+    bm = bp.propose_targets(book, 30, 50)
+    assert ch3.title not in prompts[0] and ch1.title in prompts[0]
+    assert set(bm["chapters"]) == {ch1.path.stem, ch2.path.stem}
+    assert set(book.store.targets()) == {ch1.path.stem, ch2.path.stem}
+
+
+def _passage(seed: int, n: int) -> str:
+    import random
+    vocab = ("cat dog tree river stone light house window garden kitten whisker tail paw meadow mouse bird "
+             "night morning sun rain wind field fence road hill wall door bowl milk purr hunt sleep").split()
+    r = random.Random(seed)
+    return " ".join(r.choice(vocab) for _ in range(n)) + "."
+
+
+def _heard(texts: list[str], t0: float = 0.0):
+    from abridgeit.audiotools import Word
+    out, t = [], t0
+    for text in texts:
+        for w in text.split():
+            out.append(Word(" " + w, 0, t, t + 0.3))
+            t += 0.4
+    return out
+
+
+def test_moved_passage_is_placed_where_it_is_read():
+    from abridgeit.align import moved_passages
+    from abridgeit.textprep import Sent
+    a, box, c = _passage(1, 120), _passage(2, 100), _passage(3, 120)
+    sents = [Sent(0, 0, "text", a), Sent(1, 1, "text", box), Sent(2, 2, "text", c)]
+    # read in print order: nothing moves
+    assert moved_passages(sents, _heard([a, box, c])) == ({}, 0)
+    # the box read after the chapter: it's placed there, the rest isn't touched
+    heard = _heard([a, c, box])
+    moved, missed = moved_passages(sents, heard)
+    assert set(moved) == {1} and missed == 0
+    assert moved[1][1] >= heard[240].start - 0.5
+    # a box that isn't read at all stays unplaced
+    moved, missed = moved_passages(sents, _heard([a, c]))
+    assert moved == {} and missed == 1
+
+
+def test_kept_runs_split_around_moved_passages():
+    from abridgeit.pipeline import _split_moved
+    assert _split_moved(0, 9, set()) == [(0, 9)]
+    assert _split_moved(0, 9, {4, 5, 6}) == [(0, 3), (4, 6), (7, 9)]
+    assert _split_moved(4, 6, {4, 5, 6}) == [(4, 6)]
