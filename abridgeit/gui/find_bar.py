@@ -6,8 +6,8 @@ import unicodedata
 from typing import Callable
 
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCursor
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QTextBrowser, QTextEdit, QWidget
+from PySide6.QtGui import QColor, QCursor, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QTextBrowser, QTextEdit, QWidget
 
 from .common import button
 
@@ -54,13 +54,46 @@ class Findable(QTextBrowser):
         self._found: list = []
         self.finding = False          # the find bar is open: the page doesn't follow the audio
         self._hand: tuple[float, int] | None = None    # Ctrl+drag: (mouse y, scroll value) where it began
-        self._hand_cursor = None
+        self.viewport().setCursor(Qt.ArrowCursor)
+        QApplication.instance().installEventFilter(self)     # Ctrl and Alt change the pointer as they're pressed
+
+    # The pointer says what a click would do: an arrow normally; holding Ctrl, an open hand (drag to move
+    # the page) that closes while dragging; holding Alt, a pointing hand (click a sentence to play from it).
+    def _pointer(self, pos=None) -> Qt.CursorShape:
+        if self._hand is not None:
+            return Qt.ClosedHandCursor
+        mods = QApplication.queryKeyboardModifiers()
+        if mods & Qt.ControlModifier:
+            return Qt.OpenHandCursor
+        if mods & Qt.AltModifier:
+            return Qt.PointingHandCursor
+        if pos is not None and self.anchorAt(pos):              # a link or a picture: clicking opens it
+            return Qt.PointingHandCursor
+        return Qt.ArrowCursor
+
+    def _update_pointer(self):
+        pos = self.viewport().mapFromGlobal(QCursor.pos())
+        if self._hand is not None or self.viewport().rect().contains(pos):
+            self.viewport().setCursor(self._pointer(pos))
+
+    def eventFilter(self, obj, e):
+        t = e.type()
+        if t in (QEvent.KeyPress, QEvent.KeyRelease) and e.key() in (Qt.Key_Control, Qt.Key_Alt) \
+                and self.isVisible():
+            QTimer.singleShot(0, self._update_pointer)          # once the key's state has changed
+        elif t == QEvent.ApplicationStateChange and self.isVisible():
+            QTimer.singleShot(0, self._update_pointer)          # Alt+Tab away and back: no key left held
+        return False
+
+    def viewportEvent(self, e):
+        if e.type() == QEvent.Enter:
+            self.viewport().setCursor(self._pointer(self.viewport().mapFromGlobal(QCursor.pos())))
+        return super().viewportEvent(e)
 
     # Ctrl+drag moves the page with the mouse, like Acrobat's hand; it stops when the mouse does.
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton and e.modifiers() & Qt.ControlModifier:
             self._hand = (e.position().y(), self.verticalScrollBar().value())
-            self._hand_cursor = self.viewport().cursor()
             self.viewport().setCursor(Qt.ClosedHandCursor)
             e.accept()
             return
@@ -73,13 +106,14 @@ class Findable(QTextBrowser):
             self.last_manual_scroll = time.time()       # the page waits before following the audio again
             e.accept()
             return
-        super().mouseMoveEvent(e)
+        super().mouseMoveEvent(e)                       # (QTextBrowser sets its own pointer over links)
+        self.viewport().setCursor(self._pointer(e.position().toPoint()))
 
     def mouseReleaseEvent(self, e):
         if self._hand is not None:
             if e.button() == Qt.LeftButton:
                 self._hand = None
-                self.viewport().setCursor(self._hand_cursor)
+                self.viewport().setCursor(self._pointer(e.position().toPoint()))
             e.accept()
             return
         super().mouseReleaseEvent(e)

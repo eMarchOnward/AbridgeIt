@@ -62,7 +62,6 @@ class ReaderView(Findable):
         self.setOpenLinks(False)
         self.setFrameShape(QTextBrowser.NoFrame)
         self.setFocusPolicy(Qt.NoFocus)          # keys belong to the player
-        self.viewport().setCursor(Qt.PointingHandCursor)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.blocks: list[Block] = []
         self.message = ""
