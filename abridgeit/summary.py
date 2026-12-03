@@ -29,7 +29,7 @@ from .textprep import Sent, chapter_sentences, plain, word_count
 
 Progress = Callable[[str, float], None]
 VERSION = 1                          # raise when the prompts change enough to make saved stages stale
-LENGTHS = {"short": ("Short", 0.05), "standard": ("Standard", 0.10), "long": ("Long", 0.15)}
+LENGTHS = {"short": ("Short", 0.025), "standard": ("Standard", 0.05), "long": ("Long", 0.10)}
 MIN_WORDS, MAX_WORDS = 1500, 20_000
 MIN_CHAPTER = 250                    # shorter chapters (part titles, epigraphs) aren't read
 EXCERPT_WORDS = 220                  # longest excerpt
