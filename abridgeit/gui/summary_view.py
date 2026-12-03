@@ -5,14 +5,16 @@ import bisect
 import re
 import time
 from html import escape
+from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+                               QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog,
                                QSizePolicy, QSlider, QSplitter, QTextBrowser, QTextEdit, QVBoxLayout, QWidget)
 
 from .. import bridge_audio, recap, skipsilence, summary as sm, summary_audio as sa, summary_doc as sd, voices
+from .. import summary_export
 from ..audiotools import Stopped
 from ..library import Book
 from ..settings import Settings
@@ -28,6 +30,13 @@ from .reading_options import ReadingOptions
 
 WPM = 230                # reading speed, for "about N minutes"
 
+
+
+def _price_note(subscription: bool = True) -> str:
+    """How an estimate in dollars is meant, for the AI chosen in Settings."""
+    if Settings.load().ai_provider == "claude":
+        return "of Claude use at API prices" + (" (it runs on your subscription)" if subscription else "")
+    return "at Claude's API prices (your API model's prices differ)"
 
 class SummaryWorker(QObject):
     progress = Signal(str, float)
@@ -93,6 +102,30 @@ class SpeechWorker(QObject):
             self.finished.emit("Narration stopped. What's done is kept: Finish narration carries on from there.", True)
         except Exception as exc:
             self.finished.emit(f"The summary couldn't be narrated.\n\n{type(exc).__name__}: {exc}", True)
+
+
+class AudiobookWorker(QObject):
+    """Exports the narrated summary as an M4B."""
+    progress = Signal(str, float)
+    finished = Signal(str, bool)
+
+    def __init__(self, book: Book, args: tuple, dest, title: str):
+        super().__init__()
+        self.book, self.args, self.dest, self.title = book, args, dest, title
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        try:
+            seconds, n = summary_export.export(self.book, *self.args, self.dest, self.title, self.progress.emit,
+                                               lambda: self._stop)
+            self.finished.emit(f"Exported {fmt_time(seconds)} in {n} chapters:\n{self.dest}", True)
+        except Stopped:
+            self.finished.emit("Export stopped.", False)
+        except Exception as exc:
+            self.finished.emit(f"The audiobook couldn't be exported.\n\n{type(exc).__name__}: {exc}", False)
 
 
 class SummaryDialog(QDialog):
@@ -200,7 +233,7 @@ class SummaryDialog(QDialog):
             n = len(list((sm.folder(self.book) / "parts").glob("*.json")))
             self.cost.setText(
                 f"Reads {e['words']:,} words in about {e['parts']} parts. From nothing it takes roughly "
-                f"${e['dollars']:.2f} of Claude use at API prices (it runs on your subscription) and {e['minutes']} "
+                f"${e['dollars']:.2f} {_price_note()} and {e['minutes']} "
                 "minutes." + (f" {n} parts are already saved." if n else "")
                 + (" It replaces the summary this book has." if self.redo and self.was != "fiction" else ""))
             return
@@ -214,17 +247,17 @@ class SummaryDialog(QDialog):
         self.speak.setText(f"Also narrate it with {who} (about {sa.estimate(e['summary'] * .8)[1]} minutes more, "
                            "no cost)")
         if brief and self.redo:
-            self.cost.setText("A brief is written from the summary this book has: roughly $0.30 of Claude use at API prices, "
+            self.cost.setText(f"A brief is written from the summary this book has: roughly $0.30 {_price_note(False)}, "
                               "and a minute.")
             return
         self.cost.setText(
             f"Reads {e['chapters']} chapters, {e['words']:,} words. From nothing it takes roughly "
-            f"${e['dollars']:.2f} of Claude use at API prices (it runs on your subscription) and 15–25 minutes."
+            f"${e['dollars']:.2f} {_price_note()} and 15–25 minutes."
             + (f" Notes on {n} chapters are already saved." if n else ""))
 
     def options(self) -> sm.Options:
         return sm.Options(self.length.currentData(), self.instructions.toPlainText().strip(),
-                          Settings.load().claude_model,
+                          Settings.load().chapter_model(),
                           "plain" if self.fiction() else self.style_box.currentData())
 
     def fresh(self) -> str:
@@ -391,6 +424,8 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         self.renarrate = self.menu.addAction("Narrate again…", self._narrate)
         self.unnarrate = self.menu.addAction("Delete narration…", self._delete_speech)
         self.menu.addAction("Export…", self._export)
+        self.menu.addAction("Export as EPUB…", self._export_epub)
+        self.menu.addAction("Export as audiobook…", self._export_audio)
         self.menu.addSeparator()
         self.menu.addAction("Delete summary…", self._delete)
         more.setMenu(self.menu)
@@ -595,7 +630,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             if not on:
                 self.redo_requested.emit(self.book)
             elif QMessageBox.question(self, "Brief", "Write a brief version of this summary? It takes about a minute and "
-                                      "roughly $0.30 of Claude use at API prices.") == QMessageBox.Yes:
+                                      f"roughly $0.30 {_price_note(False)}.") == QMessageBox.Yes:
                 self._remember_brief(True)
                 self.brief_requested.emit(self.book, sm.Options(**self.full["options"]))
             return
@@ -1055,6 +1090,8 @@ class SummaryWindow(ReadingOptions, QMainWindow):
 
     def _jump(self, seconds: float):
         if self.engine is not None and self.engine.segments:
+            if self.settings.jump_scale:
+                seconds *= self.engine.rate      # the same listening time at any speed
             self.engine.skip(seconds)
             self._follow()
 
@@ -1247,6 +1284,76 @@ class SummaryWindow(ReadingOptions, QMainWindow):
                                         "the whole book" if self.whole else "the story so far"))
             except OSError as exc:
                 QMessageBox.warning(self, "Export", str(exc))
+
+    def _what(self) -> str:
+        """What's shown, as a name: Summary, Brief, Recap or Story so far."""
+        if self.fiction:
+            return "Recap" if self.whole else "Story so far"
+        return "Brief" if self.brief else "Summary"
+
+    def _export_epub(self):
+        from .. import summary_epub
+        what = self._what()
+        name = re.sub(r'[<>:"/\\|?*]+', "", self.book.display_title) + f" - {what}.epub"
+        start = Path(self.settings.export_dir) if self.settings.export_dir else self.book.folder.parent
+        path, _ = QFileDialog.getSaveFileName(self, "Export as EPUB", str(start / name), "EPUB (*.epub)")
+        if not path:
+            return
+        try:
+            part = summary_epub.Part(self.book, self.doc, what, summary_epub.book_cover(self.book))
+            summary_epub.write([part], Path(path).with_suffix(".epub"), f"{self.book.display_title} ({what})",
+                               sm.author(self.book))
+        except OSError as exc:
+            QMessageBox.warning(self, "Export as EPUB", str(exc))
+
+    def _export_audio(self):
+        what = self._what()
+        if getattr(self, "_export_thread", None) is not None:
+            return
+        if not self.track:
+            why = bridge_audio.unavailable()
+            if self._mine():
+                QMessageBox.information(self, "Export as audiobook", f"The {what.lower()} is being narrated: "
+                                        "export it when that's finished.")
+            elif why:
+                QMessageBox.information(self, "Export as audiobook", f"The {what.lower()} isn't narrated, and "
+                                        f"narration isn't available: {why}")
+            elif QMessageBox.question(
+                    self, "Export as audiobook", f"The {what.lower()} isn't narrated yet, or not all of it. Narrate "
+                    "it now? Export it when that's finished.") == QMessageBox.Yes:
+                self._narrate()
+            return
+        name = re.sub(r'[<>:"/\\|?*]+', "", self.book.display_title) + f" - {what}.m4b"
+        start = Path(self.settings.audiobook_dir) if self.settings.audiobook_dir else self.book.folder.parent
+        path, _ = QFileDialog.getSaveFileName(self, "Export as audiobook", str(start / name), "Audiobook (*.m4b)")
+        if not path:
+            return
+        dest = Path(path).with_suffix(".m4b")
+        files, segments, owner = self.track
+        args = (files, segments, owner, [it.section for it in self.items], [s.title for s in self.doc])
+        self._export_dlg = dlg = QProgressDialog("Starting…", "Stop", 0, 1000, self)
+        dlg.setWindowTitle("Export as audiobook")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumWidth(420)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        worker = self._export_worker = AudiobookWorker(self.book, args, dest,
+                                                       f"{self.book.display_title} ({what})")
+        thread = self._export_thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(lambda m, f: (dlg.setLabelText(m), dlg.setValue(int(f * 1000))))
+        worker.finished.connect(self._exported)
+        dlg.canceled.connect(worker.stop)
+        dlg.show()
+        thread.start()
+
+    def _exported(self, msg: str, ok: bool):
+        self._export_thread.quit()
+        self._export_thread.wait()
+        self._export_thread = self._export_worker = None
+        self._export_dlg.close()
+        (QMessageBox.information if ok else QMessageBox.warning)(self, "Export as audiobook", msg)
 
     def _delete(self):
         if QMessageBox.question(self, "Delete summary", "Move this summary (and its saved notes) to the "

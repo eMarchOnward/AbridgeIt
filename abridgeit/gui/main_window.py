@@ -50,6 +50,9 @@ class MainWindow(QMainWindow):
         refresh.clicked.connect(self.refresh)
         open_root = button("Open folder")
         open_root.clicked.connect(lambda: self.settings.root and open_path(self.settings.root))
+        self.export_summaries_btn = button("Export summaries…", tip="Several books' summaries, in the order you "
+                                           "choose, as one EPUB and/or one audiobook")
+        self.export_summaries_btn.clicked.connect(self.export_summaries)
         add = button("Add books…", accent=True)
         add.clicked.connect(self.add_books_dialog)
         help_btn = button("?", tip="Keyboard & mouse (F1)")
@@ -63,7 +66,7 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(16, 10, 16, 10)
         hl.addLayout(brand)
         hl.addStretch(1)
-        for b in (refresh, open_root, add, settings_btn, help_btn):
+        for b in (refresh, open_root, self.export_summaries_btn, add, settings_btn, help_btn):
             hl.addWidget(b)
 
         # pages
@@ -117,6 +120,16 @@ class MainWindow(QMainWindow):
         self.library.set_books(books, root)
         if self.stack.currentWidget() is self.book_view:
             self.book_view.reload()
+
+    def export_summaries(self):
+        root = self.settings.root
+        books = [b for b in (scan_library(root) if root else []) if summary.exists(b)]
+        if not books:
+            QMessageBox.information(self, "Export summaries", "No book has a summary yet: make one from a book's "
+                                    "page (✦ Summary) or by right-clicking it here.")
+            return
+        from .summaries_dialog import SummariesDialog
+        SummariesDialog(books, self.settings, self).exec()
 
     def _ensure_player(self):
         if self.player is None:
@@ -287,6 +300,9 @@ class MainWindow(QMainWindow):
         match.setEnabled(bool(book.audio_files and book.epub))
         export = menu.addAction("Export EPUB…", lambda: (self.open_book(book), self.book_view.export_dialog()))
         export.setEnabled(book.epub is not None)
+        export_audio = menu.addAction("Export audiobook…",
+                                      lambda: (self.open_book(book), self.book_view.audiobook_dialog()))
+        export_audio.setEnabled(bool(book.audio_files))
         propose = menu.addAction("Propose targets…", lambda: (self.open_book(book), self.book_view.propose_dialog()))
         propose.setEnabled(book.epub is not None)
         menu.addAction("Skip silences…", lambda: (self.open_book(book), self.book_view.settings_dialog("Playback")))

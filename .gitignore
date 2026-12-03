@@ -9,6 +9,8 @@ __pycache__/
 vendor/mpv/*.dll
 # mpv's skipsilence script is GPL-2.0: copied in by hand (see README: Skip silences)
 vendor/skipsilence/
+# fdkaac (HE-AAC bridges): FDK AAC's licence isn't MIT-compatible, so it's built by hand (see README)
+vendor/fdkaac/
 
 # Experiment outputs: audiobook audio and transcripts
 experiments/out/

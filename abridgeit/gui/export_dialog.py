@@ -21,13 +21,15 @@ class _Worker(QObject):
     progress = Signal(str, float)
     finished = Signal(object, str)          # report, error
 
-    def __init__(self, book: Book, rows, out: Path, overlay: bool = False):
+    def __init__(self, book: Book, rows, out: Path, overlay: bool = False, bridge_style: str = "italic"):
         super().__init__()
         self.book, self.rows, self.out, self.overlay = book, rows, out, overlay
+        self.bridge_style = bridge_style
 
     def run(self):
         try:
-            report = ex.export(self.book, self.rows, self.out, self.progress.emit, overlay=self.overlay)
+            report = ex.export(self.book, self.rows, self.out, self.progress.emit, overlay=self.overlay,
+                               bridge_style=self.bridge_style)
             self.finished.emit(report, "")
         except Exception as exc:
             self.finished.emit(None, f"{type(exc).__name__}: {exc}")
@@ -221,7 +223,7 @@ class ExportDialog(QDialog):
         self.audio.setEnabled(False)
         self.bar.setValue(0)
         self.bar.show()
-        self.worker = _Worker(self.book, self.rows, out, overlay)
+        self.worker = _Worker(self.book, self.rows, out, overlay, self.settings.bridge_style)
         self.thread = QThread(self)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)

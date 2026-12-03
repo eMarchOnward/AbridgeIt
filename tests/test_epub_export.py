@@ -101,3 +101,11 @@ def test_export_with_media_overlay(tmp_path):
         assert 'media-overlay="mo-001"' in opf and "application/smil+xml" in opf
         assert 'property="media:active-class"' in opf and 'refines="#mo-001"' in opf
         assert "ch2.smil" not in names                           # no timing for chapter 2
+
+
+def test_bridge_styles():
+    italic = ex._bridge_element("The *rest* of the day passes.", None)
+    assert "italic" in italic.get("style") and italic.text == "The rest of the day passes."
+    accented = ex._bridge_element("Later.", None, "accented")
+    style = accented.get("style")
+    assert "sans-serif" in style and "border-left" in style and "currentColor" in style and "#" not in style

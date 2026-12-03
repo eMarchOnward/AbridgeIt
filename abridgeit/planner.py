@@ -2,7 +2,8 @@
 
 Claude only chooses sentence IDs and writes bridges; kept text is never rewritten. Calls go
 through the Claude Code CLI ('claude -p', the user's subscription) with a minimal setup so each
-call carries ~600 tokens of overhead instead of Claude Code's usual ~20-50k.
+call carries ~600 tokens of overhead instead of Claude Code's usual ~20-50k; or, with the user's own
+API key, to OpenRouter or another OpenAI-compatible endpoint (ai.py), as Settings → AI says.
 
 After each reply, code applies the style's rules (styles.py):
   * repair  - fill in tiny one-sentence cuts; drop stray short kept stretches; re-anchor bridges
@@ -48,7 +49,27 @@ def _claude_exe() -> str:
 
 
 def ask_claude(prompt: str, model: str = "", purpose: str = "", chapter: str = "",
-               log: UsageLog | None = None, timeout: int = 1200) -> str:
+               log: UsageLog | None = None, timeout: int = 1200, json_reply: bool = True) -> str:
+    """The AI's reply, from the provider chosen in Settings → AI. model: that provider's model name
+    (Settings.chapter_model() / pass_model()); "" = its default. json_reply: the prompt asks for JSON
+    (with an API key, JSON mode is asked for where the model has it; Claude Code is left as it is)."""
+    from . import ai
+    from .settings import Settings
+    s = Settings.load()
+    if not ai.is_api(s):
+        return _claude_code(prompt, model, purpose, chapter, log, timeout)
+    t0 = time.time()
+    text, usage = ai.chat(ai.endpoint(s), SYSTEM, prompt, model or s.api_model, timeout, json_mode=json_reply,
+                          max_tokens=s.api_max_tokens,
+                          temperature=s.api_temperature if s.api_temperature >= 0 else None)
+    if log:
+        log({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "purpose": purpose, "chapter": chapter,
+             "provider": s.ai_provider, **usage, "seconds": round(time.time() - t0, 1)})
+    return text
+
+
+def _claude_code(prompt: str, model: str, purpose: str, chapter: str, log: UsageLog | None,
+                 timeout: int) -> str:
     cmd = [_claude_exe(), "-p", "--output-format", "json", "--no-session-persistence",
            "--tools", "", "--system-prompt", SYSTEM,
            # Skip settings, plugins, MCP servers and commands: none are needed, and loading them
@@ -281,18 +302,26 @@ def _parse(reply: str, sents: list[Sent]) -> tuple[set[int], list[dict]]:
     return ids, bridges
 
 
-def instructions_block(text: str) -> str:
-    """The reader's own instructions for a book, as a prompt section ('' if none)."""
-    text = (text or "").strip()
+def reader_instructions(book_text: str, general: str = "") -> str:
+    """The reader's instructions in force: those for every book (Settings), then this book's own."""
+    book_text, general = (book_text or "").strip(), (general or "").strip()
+    if general and book_text:
+        return f"For every book:\n{general}\n\nFor this book (these come first where the two disagree):\n{book_text}"
+    return general or book_text
+
+
+def instructions_block(text: str, general: str = "") -> str:
+    """The reader's own instructions (for this book, and for every book), as a prompt section ('' if none)."""
+    text = reader_instructions(text, general)
     if not text:
         return ""
-    return ("\nTHE READER'S OWN INSTRUCTIONS for this book. Follow them when choosing what to keep and in the\n"
+    return ("\nTHE READER'S OWN INSTRUCTIONS. Follow them when choosing what to keep and in the\n"
             "bridges. They take priority over the general guidance above, but not over the rules below\n"
             "(whole sentences only, the target length, the JSON format):\n" + text + "\n")
 
 
 def make_plan(sents: list[Sent], keep_percent: int, style: Style, voice: str = "author", *,
-              genre: str = "nonfiction", instructions: str = "",
+              genre: str = "nonfiction", instructions: str = "", general_instructions: str = "",
               book: str = "", author: str = "", context: str = "", model: str = "",
               chapter: str = "", attempts: int = 2, log: UsageLog | None = None,
               levels: dict[int, int] | None = None) -> Plan:
@@ -311,7 +340,7 @@ def make_plan(sents: list[Sent], keep_percent: int, style: Style, voice: str = "
             bridge_max=style.bridge_max, bridge_min=style.bridge_min_words,
             voice=_styles.voice(genre, voice), feedback=feedback, genre=g_name,
             genre_keep=g.keep, dangling=g.dangling, genre_bridges=g.bridges,
-            instructions=instructions_block(instructions),
+            instructions=instructions_block(instructions, general_instructions),
             chapter=_listing(sents))
         ids, bridges = _parse(ask_claude(prompt, model, "chapter plan" + (" (retry)" if attempt else ""),
                                          chapter, log), sents)

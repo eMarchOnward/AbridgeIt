@@ -157,3 +157,47 @@ def test_link_mode_leaves_files_and_relinks(tmp_path):
     # removing a linked file from the book leaves the file itself alone
     book.unlink_audio([book.audio_files[0]])
     assert [p.name for p in Book.load(book.folder).audio_files] == ["02.mp3"] and (moved / "01.mp3").exists()
+
+
+def test_abridged_length_counts_abridged_chapters_as_played(tmp_path):
+    from abridgeit.store import Alignment, Segment, Version
+    b = Book(tmp_path / "Book")
+    (b.folder / "chapters").mkdir(parents=True)
+    for name in ("01 One", "02 Two", "03 Three"):
+        (b.folder / "chapters" / f"{name}.md").write_text(f"# {name}\n\nText.", encoding="utf-8")
+    one, two, three = b.chapters()
+    assert b.abridged_length(3600) is None                    # nothing abridged: the full length only
+    for ch, (a, z) in ((one, (0, 1200)), (two, (1200, 2400)), (three, (2400, 3600))):
+        b.store.save_alignment(ch, Alignment(["a.mp3"], [Segment(0, a, z)], []))
+    b.store.save_version(one, Version(40, [[0, 1]], [], [Segment(0, 0, 300), Segment(0, 600, 800)]), "")
+    b.store.save_version(three, Version(50, [[0, 1]], [], [Segment(0, 2400, 3000)]), "")
+    assert b.abridged_length(3600) == (3600 - 700 - 600, False)  # chapter two plays in full
+    b.store.set_no_audio([three], True)                          # read as text: its audio isn't counted as cut
+    assert b.abridged_length(3600) == (3600 - 700, False)
+
+
+def test_abridged_length_adds_spoken_bridges_and_estimates_the_rest(tmp_path):
+    import json
+    from abridgeit import bridge_audio
+    from abridgeit.library import BRIDGE_SECONDS, BRIDGE_SECONDS_PER_WORD
+    from abridgeit.store import Alignment, Bridge, Segment, Version
+    b = Book(tmp_path / "Book")
+    (b.folder / "chapters").mkdir(parents=True)
+    for name in ("01 One", "02 Two"):
+        (b.folder / "chapters" / f"{name}.md").write_text(f"# {name}\n\nText.", encoding="utf-8")
+    one, two = b.chapters()
+    for ch in (one, two):
+        b.store.save_alignment(ch, Alignment(["a.mp3"], [Segment(0, 0, 1000)], []))
+        b.store.save_version(ch, Version(40, [[0, 1]], [Bridge(0, "Four words of bridge.")],
+                                         [Segment(0, 0, 400)]), "")
+    guess = BRIDGE_SECONDS + 4 * BRIDGE_SECONDS_PER_WORD
+    seconds, estimated = b.abridged_length(2000)
+    assert estimated and seconds == pytest.approx(800 + 2 * guess)
+    # chapter one's bridge spoken, at half the typical pace: its real time, and chapter two's guessed at that pace
+    clip = b.store.chapter_dir(one) / "bridges" / bridge_audio._clip_name(40, 0, "k", "Four words of bridge.")
+    clip.parent.mkdir(parents=True)
+    clip.write_bytes(b"")
+    bridge_audio.manifest_path(b, one, 40).write_text(json.dumps(
+        {"key": "k", "clips": [{"index": 0, "after": 0, "file": clip.name, "seconds": guess * 2}]}))
+    seconds, estimated = b.abridged_length(2000)
+    assert estimated and seconds == pytest.approx(800 + 4 * guess)

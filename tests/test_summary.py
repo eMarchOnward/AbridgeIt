@@ -24,7 +24,7 @@ def _book(tmp_path):
 
 
 def _fake(calls):
-    def ask(prompt, model="", purpose="", chapter="", log=None, timeout=0):
+    def ask(prompt, model="", purpose="", chapter="", log=None, timeout=0, json_reply=True):
         calls.append(purpose)
         if purpose.startswith("summary notes"):
             return json.dumps({"gist": f"About {chapter}.", "ideas": [
@@ -138,7 +138,7 @@ def test_styles_change_only_the_writing(tmp_path, monkeypatch):
     book, seen = _book(tmp_path), []
     fake = _fake([])
 
-    def ask(prompt, model="", purpose="", chapter="", log=None, timeout=0):
+    def ask(prompt, model="", purpose="", chapter="", log=None, timeout=0, json_reply=True):
         seen.append((purpose, prompt))
         return "- Short sentences." if purpose == "summary style" else fake(prompt, model, purpose, chapter)
     monkeypatch.setattr(sm, "ask_claude", ask)
@@ -165,7 +165,7 @@ def test_brief_alone_then_full_then_from_full(tmp_path, monkeypatch):
     book, seen = _book(tmp_path), []
     fake = _fake([])
 
-    def ask(prompt, model="", purpose="", chapter="", log=None, timeout=0):
+    def ask(prompt, model="", purpose="", chapter="", log=None, timeout=0, json_reply=True):
         seen.append(purpose)
         if purpose.startswith("summary brief"):
             ref = "X1" if "\nX1  " in prompt else "C1:S3-S5"
@@ -197,7 +197,7 @@ def test_key_terms(tmp_path, monkeypatch):
     from abridgeit import summary_audio as sa, summary_doc as sd
     book, fake, fail = _book(tmp_path), _fake([]), []
 
-    def ask(prompt, model="", purpose="", chapter="", log=None, timeout=0):
+    def ask(prompt, model="", purpose="", chapter="", log=None, timeout=0, json_reply=True):
         if purpose.startswith("summary terms"):
             if fail:
                 raise RuntimeError("limit")

@@ -122,6 +122,17 @@ def test_prompt_genres_and_instructions(monkeypatch):
     assert "{" not in fic.split("Reply with JSON only:")[0]      # every slot was filled
 
 
+def test_instructions_for_every_book(monkeypatch):
+    from abridgeit import bookpass, planner
+    only = _captured_prompt(monkeypatch, general_instructions="Keep all dialogue.")
+    assert "READER'S OWN INSTRUCTIONS" in only and "Keep all dialogue." in only and "For every book" not in only
+    both = _captured_prompt(monkeypatch, instructions="Cut the statistics.", general_instructions="Keep all dialogue.")
+    assert both.index("For every book:\nKeep all dialogue.") < both.index("For this book") < both.index("Cut the statistics.")
+    assert planner.reader_instructions("", "") == "" and planner.reader_instructions(" x ", "") == "x"
+    assert "Keep all dialogue." in bookpass._instructions("", "Keep all dialogue.")
+    assert bookpass._instructions("", "") == ""
+
+
 def test_locate_by_words_end_notes_read_mid_chapter():
     """A chapter whose text ends with its notes, which the narrator reads where they're referenced:
     the chapter must still end where its last narrated words are, not at the note read mid-chapter."""

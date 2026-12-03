@@ -24,6 +24,8 @@ _BREAK = "@@ABRIDGEIT_BREAK_{}@@"
 _SYMBOL_LINK = re.compile(rb"<a\s[^>]*href=[\"'][^\"'#]+#[^>]*>\s*(?:<(?:sup|span|em|i|b)\b[^>]*>\s*)*"
                           rb"(?:[*]|\xe2\x80[\xa0\xa1]|&#8224;|&dagger;)")       # a link reading * or †, to another page
 _BREAK_RE = re.compile(r"@@ABRIDGEIT_BREAK_(\d+)@@")
+FIGURE = "⟦⟧"      # where a picture or rule was, in figures mode: no word characters, so word counts
+                            # (and so how chapters are split and merged) are the same as without it
 
 
 def epub_metadata(epub_path: Path) -> tuple[str, str]:
@@ -105,7 +107,27 @@ def book_chunks(book) -> list[_Chunk]:
     return read_chunks(book.epub, bool(getattr(book, "divided", False)))
 
 
-def read_chunks(epub_path: Path, divided: bool = False) -> list[_Chunk]:
+def _mark_figures(soup: BeautifulSoup, page: str, found: list[tuple[str, str]]) -> None:
+    """Put FIGURE where each picture and rule is, and note (zip path or "" for a rule, alt text) in order."""
+    for el in soup.find_all(["img", "image", "hr"]):
+        if el.name == "hr":
+            found.append(("", ""))
+            marker = soup.new_tag("p")
+            marker.string = FIGURE
+            el.replace_with(marker)
+            continue
+        src = el.get("src") or el.get("xlink:href") or el.get("href") or ""
+        if not src or src.startswith("data:"):
+            continue
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(page), src.split("#")[0]))
+        found.append((path, (el.get("alt") or "").strip()))
+        target = el.find_parent("svg") if el.name == "image" else el
+        (target or el).replace_with(FIGURE)
+
+
+def read_chunks(epub_path: Path, divided: bool = False, figures: list | None = None) -> list[_Chunk]:
+    """The EPUB's chapters as Markdown. With `figures` (a list), pictures and rules are marked with FIGURE in
+    the text and listed in it, in the same order: (path in the EPUB, or "" for a rule; alt text)."""
     with zipfile.ZipFile(epub_path) as zf:
         opf_path = e2m.get_epub_rootfile(zf)
         spine, toc_path = e2m.parse_opf(zf, opf_path)
@@ -166,6 +188,8 @@ def read_chunks(epub_path: Path, divided: bool = False) -> list[_Chunk]:
             if norm not in file_starts and not toc:
                 # No usable TOC: every spine file is its own chapter.
                 stream.append(_BREAK.format(f"9{n:05d}"))
+            if figures is not None:
+                _mark_figures(soup, file_path, figures)
             text = e2m.get_clean_text(soup)
             if text.strip():
                 stream.append(text)

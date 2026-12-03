@@ -15,7 +15,8 @@ from typing import Callable
 
 from .library import Book, Chapter
 from . import styles
-from .planner import ask_claude, parse_json
+from .planner import ask_claude, parse_json, reader_instructions
+from .settings import Settings
 from .textprep import paragraphs, plain, word_count
 
 MIN_KEEP, MAX_KEEP = 10, 100
@@ -43,11 +44,11 @@ Reply with JSON only:
 """
 
 
-def _instructions(text: str) -> str:
-    text = (text or "").strip()
+def _instructions(text: str, general: str = "") -> str:
+    text = reader_instructions(text, general)
     if not text:
         return ""
-    return ("\nTHE READER'S OWN INSTRUCTIONS for this book (let them shape the overall figure and the chapter\n"
+    return ("\nTHE READER'S OWN INSTRUCTIONS (let them shape the overall figure and the chapter\n"
             "shares, within the range):\n" + text + "\n")
 
 
@@ -111,7 +112,7 @@ def propose_targets(book: Book, lo: int, hi: int, model: str = "", keep_manual: 
                  "those and the word counts.")
     prompt = PROMPT.format(genre=book.genre if book.genre in styles.GENRES else styles.DEFAULT_GENRE,
                            genre_guidance=styles.genre(book.genre).book_pass,
-                           instructions=_instructions(book.instructions),
+                           instructions=_instructions(book.instructions, Settings.load().abridge_instructions),
                            book=book.title or book.folder.name, author=book.author or "unknown author",
                            lo=lo, hi=hi, min_keep=MIN_KEEP, max_keep=MAX_KEEP, mode_note=mode_note,
                            chapters="\n\n".join(blocks))

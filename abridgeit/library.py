@@ -25,6 +25,10 @@ from . import audio as aud
 from .epub import epub_metadata, extract_chapters, read_chunks, sanitize_filename, word_count
 
 
+# A spoken bridge's typical length, its silences included (measured on Kokoro clips at normal speed)
+BRIDGE_SECONDS = 1.5
+BRIDGE_SECONDS_PER_WORD = 0.42
+
 # ---------------------------------------------------------------- matching
 
 _ARTICLE_RE = re.compile(r"^(the|a|an)\s+")
@@ -293,6 +297,49 @@ class Book:
 
     def audio_length(self) -> float:
         return sum(aud.duration(f) for f in self.audio_files)
+
+    def abridged_length(self, full: float) -> tuple[float, bool] | None:
+        """The audiobook's length played with each abridged chapter's active version, its spoken bridges
+        included, and the rest in full; None if no chapter with audio is abridged. full: the whole
+        audiobook's length. Also whether it's an estimate: bridges not spoken yet are timed from their words,
+        at the pace of the book's spoken bridges (or a typical Kokoro pace if it has none)."""
+        from . import bridge_audio
+        store, saved, found = self.store, 0.0, False
+        spoken, guess, unspoken = 0.0, 0.0, 0.0     # clips' real seconds, the same guessed; guesses for the rest
+        for ch in self.chapters():
+            keep = store.active(ch)
+            if keep is None or store.no_audio(ch):
+                continue
+            v, al = store.version(ch, keep), store.alignment(ch)
+            if not v or not v.segments or not al:
+                continue
+            saved += max(0.0, sum(s.length for s in al.span) - v.seconds)
+            found = True
+            clips = bridge_audio.clips(self, ch, keep) if v.bridges else None
+            for i, b in enumerate(v.bridges):
+                g = BRIDGE_SECONDS + BRIDGE_SECONDS_PER_WORD * len(bridge_audio._plain(b.text).split())
+                if clips:
+                    spoken += clips[i].seconds
+                    guess += g
+                else:
+                    unspoken += g
+        if not found:
+            return None
+        pace = spoken / guess if guess else 1.0       # this book's voice and speed against the typical
+        return max(0.0, full - saved) + spoken + unspoken * pace, unspoken > 0
+
+    def length_text(self) -> str:
+        """"12h 04m", or "12h 04m (7h 30m abridged)" when chapters are abridged; "(~7h 30m abridged)" when
+        some of the bridges' time is an estimate."""
+        full = self.audio_length()
+        if not full:
+            return ""
+        text = aud.format_duration(full)
+        short = self.abridged_length(full)
+        if short is None:
+            return text
+        seconds, estimated = short
+        return text + f" ({'~' if estimated else ''}{aud.format_duration(seconds)} abridged)"
 
     def extract_chapters(self, replace: bool = False, divide: bool | None = None) -> list[Path]:
         """Extract chapters from the EPUB. With replace, old chapter files go to the recycle bin first. divide:

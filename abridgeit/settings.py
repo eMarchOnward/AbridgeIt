@@ -23,6 +23,7 @@ class Settings:
     book_pass_model: str = "sonnet" # whole-book pass that proposes chapter targets (reads the whole book)
     style: str = "Balanced"         # Faithful / Balanced / Condensed (styles.py)
     bridge_voice: str = "author"    # "author" ("The author describes…") or "plain"
+    abridge_instructions: str = ""  # the reader's instructions for every book (chapter plans, book pass)
     book_range_lo: int = 30         # last range used for "Propose targets"
     book_range_hi: int = 50
     # reader
@@ -32,18 +33,26 @@ class Settings:
     reader_width: int = 760         # max text column width, pixels
     follow_style: str = "underline" # how the spoken sentence is marked: "underline", "highlight" or "none"
     follow_color: str = ""          # its colour (#rrggbb); "" = the theme's
+    bridge_style: str = "italic"    # bridge text in the reader and exported EPUBs: "italic" or "accented"
+    summary_font: str = ""          # bridge text's font; "" = automatic (sans-serif when accented, else the main font)
     auto_scroll: bool = True        # keep the spoken sentence in view as the audio plays
     # player
     speed: float = 1.0
     speed_step: float = 0.05
     jump_back: int = 10             # seconds
     jump_forward: int = 10
+    jump_scale: bool = False        # jumps grow with the playback speed (10 s at 2× jumps 20 s)
     bridge_pause: float = 2.0       # seconds playback waits at bridge text (0 = no pause)
     skip_silences: bool = False     # speed through pauses in the audiobook (skipsilence.py)
     skip_silences_kokoro: bool = False   # and in Kokoro narration: spoken bridges, summaries, narrated chapters
     bridge_mode: str = "voice"      # abridged playback at a bridge: "voice" (spoken, when made) or "pause"
     # AI
-    ai_provider: str = "claude"     # only Claude Code (claude -p) for now
+    ai_provider: str = "claude"     # "claude" (Claude Code, the subscription), "openrouter" or "openai" (ai.py)
+    api_base: str = ""              # the OpenAI-compatible endpoint's URL (OpenRouter's is built in)
+    api_model: str = ""             # with an API: the model for chapter plans and summaries
+    api_pass_model: str = ""        # and for the book pass ("" = the same)
+    api_max_tokens: int = 0         # longest reply asked for; 0 = the endpoint's default
+    api_temperature: float = -1.0   # below 0 = the endpoint's default
     # text-to-speech for bridges (epub2tts-kokoro; see bridge_audio.py)
     tts_engine: str = "onnx"        # "onnx" or "torch" (Kokoro), "edge" (Microsoft, online)
     tts_model_path: str = ""        # "" = epub2tts-kokoro's models folder
@@ -71,6 +80,8 @@ class Settings:
     library_sort: str = "played"    # library order: "played", "added", "title" or "author"
     export_dir: str = ""            # last folder an abridged EPUB was exported to
     export_audio: bool = False      # export with synced audio (EPUB 3 Media Overlays)
+    audiobook_dir: str = ""         # the folder the last exported audiobook's folder was made in
+    audiobook_bridges: bool = True  # exported audiobooks include the spoken bridges
     settings_version: int = 2
     main_geometry: str = ""         # the library window's size and place (Qt geometry, base64)
     summary_geometry: str = ""      # the summary window's
@@ -95,6 +106,20 @@ class Settings:
         if s.theme == "dark":       # the first scaffolding's only theme; Sand is the default now
             s.theme = "Sand"
         return s
+
+    def chapter_model(self) -> str:
+        """The model for chapter plans and summaries, with the chosen AI."""
+        return self.claude_model if self.ai_provider == "claude" else self.api_model
+
+    def pass_model(self) -> str:
+        """The model for the book pass, which reads the whole book."""
+        return self.book_pass_model if self.ai_provider == "claude" else (self.api_pass_model or self.api_model)
+
+    def set_pass_model(self, model: str) -> None:
+        if self.ai_provider == "claude":
+            self.book_pass_model = model or self.book_pass_model
+        else:
+            self.api_pass_model = model
 
     def save(self) -> None:
         path = settings_path()

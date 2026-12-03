@@ -70,10 +70,10 @@ def _sections(settings) -> list[tuple[str, list[tuple[str, str]]]]:
             ("Right-click chapters", "Targets, matching, bridges, start over…"),
             ("Delete", "Remove the selected chapters (to the Recycle Bin)"),
         ]),
-        ("Export EPUB and Make audiobook", [
+        ("Export EPUB, Export audiobook and Make audiobook", [
             ("A / F / L", "Export: selected chapters Abridged / Full / Leave out"),
             ("A / F / S", "Make audiobook: selected chapters Abridged / Full / Skip"),
-            ("Double-click a chapter", "Export: cycle its choice"),
+            ("Double-click a chapter", "Export EPUB or audiobook: cycle its choice"),
             ("Right-click", "Choose for the selected chapters"),
         ]),
     ]

@@ -108,15 +108,28 @@ def icon(kind: str, color: str, size: int = 22):
 
     if kind == "play":
         tri(s * .30, s * .80, s * .18, s * .82)
-    elif kind == "pin":
-        # a push pin: round head, collar, needle
-        p.drawEllipse(QRectF(s * .30, s * .10, s * .40, s * .34))
-        p.drawRoundedRect(QRectF(s * .22, s * .42, s * .56, s * .10), 1.5, 1.5)
+    elif kind in ("pin", "pinned"):
+        # a push pin: round head, collar, needle. Unpinned: tilted and hollow, lying loose;
+        # pinned: upright and solid, pushed in, with the surface it's stuck into
+        pinned = kind == "pinned"
+        if not pinned:
+            p.translate(s * .5, s * .5)
+            p.rotate(40)
+            p.translate(-s * .5, -s * .5)
+            p.setPen(QPen(c, s * .07))
+            p.setBrush(Qt.NoBrush)
+        top = s * .14 if pinned else s * .10
+        p.drawEllipse(QRectF(s * .30, top, s * .40, s * .34))
+        p.drawRoundedRect(QRectF(s * .22, top + s * .32, s * .56, s * .10), 1.5, 1.5)
         pen = QPen(c, s * .08)
         pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
-        p.drawLine(QPointF(s * .5, s * .52), QPointF(s * .5, s * .88))
+        needle_end = s * .78 if pinned else s * .88
+        p.drawLine(QPointF(s * .5, top + s * .42), QPointF(s * .5, needle_end))
+        if pinned:
+            p.drawLine(QPointF(s * .16, s * .86), QPointF(s * .84, s * .86))
         p.setPen(Qt.NoPen)
+        p.setBrush(c)
     elif kind == "match":
         # a sound wave beside lines of text: "match the text to the audio"
         for i, h in enumerate((.22, .46, .70, .38, .56)):

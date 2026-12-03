@@ -20,7 +20,8 @@ from . import locate
 from .audio import audio_parts, duration
 from .audiotools import Stopped, Word, transcribe, WHISPER_MODEL
 from .library import Book, Chapter
-from .planner import make_plan
+from .planner import make_plan, reader_instructions
+from .settings import Settings
 from .store import Alignment, Bridge, Segment, Sentence, Version, version_markdown
 from .textprep import Sent, chapter_sentences, norm_words, paragraphs
 
@@ -372,7 +373,9 @@ def abridge_chapter(book: Book, chapter: Chapter, keep_percent: int,
     paras = paragraphs(chapter.path.read_text(encoding="utf-8"))
     levels = {s.para: paras[s.para].level for s in sents if s.kind == "heading" and s.para < len(paras)
               and paras[s.para].kind == "heading" and paras[s.para].text == s.text}
+    general = Settings.load().abridge_instructions
     plan = make_plan(sents, keep_percent, st, voice, genre=book.genre, instructions=book.instructions,
+                     general_instructions=general,
                      book=book.title, author=book.author,
                      context=chapter_context(book, chapter), model=claude_model, chapter=chapter.path.stem,
                      log=book.store.log_usage, levels=levels)
@@ -386,7 +389,8 @@ def abridge_chapter(book: Book, chapter: Chapter, keep_percent: int,
 
     v = Version(keep_percent, plan.keep, [Bridge(**b) for b in plan.bridges], segments,
                 plan.kept_words, plan.total_words, model=claude_model or "default", style=st.name,
-                issues=plan.issues, genre=book.genre, instructions=book.instructions)
+                issues=plan.issues, genre=book.genre,
+                instructions=reader_instructions(book.instructions, general))
     book.store.save_version(chapter, v, version_markdown(al, v))
     progress(f"Done: kept {plan.kept_words:,} of {plan.total_words:,} words ({plan.share:.0%})"
              + (f", {v.seconds / 60:.1f} min of audio." if v.segments else "."), 1.0)

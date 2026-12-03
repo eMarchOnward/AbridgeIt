@@ -40,9 +40,21 @@ class Sent:
     refs: tuple = ()        # ids of the notes this sentence cites
 
 
+FIGURE = "⟦⟧"               # epub.FIGURE: a picture or rule's place, in figures mode
+ORNAMENT = re.compile(r"^(?=.*[*•·◆◇❖⁂✻✱✦~#=])[^\w]{1,20}$")   # "* * *", "⁂", "◆ ◆ ◆": a section break
+
+
 def paragraphs(md: str) -> list[Para]:
+    return paragraphs_and_marks(md)[0]
+
+
+def paragraphs_and_marks(md: str) -> tuple[list[Para], list[tuple[int, str]]]:
+    """The paragraphs, and the section breaks and pictures between them: (index of the paragraph it comes
+    before, FIGURE or the ornament's text), in order. An index equal to the number of text paragraphs is
+    after the last one."""
     out: list[Para] = []
     buf: list[str] = []
+    marks: list[tuple[int, str]] = []          # (len(out) when seen, mark); out's indices are made final below
 
     def flush():
         if buf:
@@ -50,8 +62,21 @@ def paragraphs(md: str) -> list[Para]:
             buf.clear()
 
     notes: list[Para] = []
-    for line in md.splitlines():
+    lines = md.splitlines()
+    for n, line in enumerate(lines):
         line = line.strip()
+        alone = not buf and (n + 1 == len(lines) or not lines[n + 1].strip())   # a paragraph of its own
+        if FIGURE in line:
+            if line.replace(FIGURE, "").strip():          # inside a line (an icon in a heading, a drop cap): left out
+                marks += [(len(out), FIGURE + "inline")] * line.count(FIGURE)
+                line = line.replace(FIGURE, "").strip()
+            else:
+                flush()
+                marks += [(len(out), FIGURE)] * line.count(FIGURE)
+                continue
+        elif alone and ORNAMENT.match(line):
+            marks.append((len(out), line))         # (as a paragraph it had no words, so it was dropped anyway)
+            continue
         if not line or line == "---":
             flush()
             continue
@@ -71,8 +96,13 @@ def paragraphs(md: str) -> list[Para]:
         elif line.strip():
             buf.append(line)
     flush()
+    keep = [bool(re.search(r"\w", strip_refs(p.text))) for p in out]
+    before = [0]
+    for k in keep:
+        before.append(before[-1] + k)
+    marks = [(before[i], m) for i, m in marks]
     # notes come after the chapter's text, in their own order, so sentence ids read straight through
-    return [p for p in out + notes if re.search(r"\w", strip_refs(p.text))]
+    return [p for p, k in zip(out, keep) if k] + [p for p in notes if re.search(r"\w", strip_refs(p.text))], marks
 
 
 _tokenizer = None

@@ -22,7 +22,7 @@ def main(argv=None) -> int:
     ap.add_argument("chapter", nargs="?", default="", help="chapter number (the NN in 'NN Title.md')")
     ap.add_argument("keep", type=int, nargs="?", default=0,
                     help="percent of words to keep (default: the chapter's target, else 60)")
-    ap.add_argument("--model", default="", help="Claude model (default: from settings)")
+    ap.add_argument("--model", default="", help="model (default: from settings, for the AI chosen there)")
     ap.add_argument("--style", default="", help="Faithful, Balanced or Condensed (default: from settings)")
     ap.add_argument("--genre", choices=["nonfiction", "fiction"], help="override the book's genre for this run")
     ap.add_argument("--instructions", help="override the book's own instructions to Claude for this run")
@@ -38,7 +38,7 @@ def main(argv=None) -> int:
     if args.action == "propose":
         from .bookpass import propose_targets
         lo, hi = (int(x) for x in args.range.split("-"))
-        bm = propose_targets(book, lo, hi, args.model or settings.book_pass_model)
+        bm = propose_targets(book, lo, hi, args.model or settings.pass_model())
         print(f"overall {bm['overall']}%: {bm['reasoning']}")
         for info in bm["chapters"].values():
             print(f"  {info['keep']:3d}%  (Claude: {info['proposed']:3d}%)  {info['title']}: {info['reason']}")
@@ -72,7 +72,7 @@ def main(argv=None) -> int:
     else:
         from .pipeline import chapter_keep
         keep = args.keep or chapter_keep(book, ch, settings.keep_percent)
-        v = abridge_chapter(book, ch, keep, progress, claude_model=args.model or settings.claude_model,
+        v = abridge_chapter(book, ch, keep, progress, claude_model=args.model or settings.chapter_model(),
                             style=args.style or settings.style, voice=settings.bridge_voice)
         print(f"{ch.path.stem}: {len(v.segments)} segments, {v.seconds / 60:.1f} min, "
               f"{len(v.bridges)} bridges")

@@ -161,6 +161,23 @@ def set_book_switch(store, kind: str, value: bool | None) -> None:
     store._save_state(state)
 
 
+def own_kinds(store) -> list[str]:
+    """What this book has its own on/off for (not the app's setting): the player's checkbox switches those."""
+    return [k for k in KINDS if book_switch(store, k) is not None]
+
+
+def own_state(store) -> bool | None:
+    """The book's own switches: all on (True), all off (False), or some of each (None)."""
+    values = {book_switch(store, k) for k in own_kinds(store)}
+    return values.pop() if len(values) == 1 else None
+
+
+def set_own(store, on: bool) -> None:
+    """Turn the book's own switches on or off together; what follows the app's setting stays so."""
+    for k in own_kinds(store):
+        set_book_switch(store, k, on)
+
+
 def app_switch(settings, kind: str) -> bool:
     return settings.skip_silences if kind == "audiobook" else settings.skip_silences_kokoro
 
@@ -210,7 +227,9 @@ def toggle(settings, store, engine, default_kind: str = "audiobook") -> str:
         return "Skip silences needs mpv playback (libmpv couldn't be loaded)"
     kind = engine.skip_kind() or default_kind
     on = not enabled(settings, store, kind)
-    set_book_switch(store, kind, None if on == app_switch(settings, kind) else on)
+    # a book with its own choice keeps it (switched); one following the app's gets its own only when it differs
+    own = book_switch(store, kind) is not None
+    set_book_switch(store, kind, on if own or on != app_switch(settings, kind) else None)
     engine.refresh_skip()
     what = "the audiobook" if kind == "audiobook" else "Kokoro narration"
     return f"Skip silences {'on' if on else 'off'} for {what} in this book (F2)"

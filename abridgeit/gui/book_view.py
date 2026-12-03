@@ -78,7 +78,7 @@ class AbridgeWorker(QObject):
                 else:
                     keep = self.keeps[ch.path.stem]
                     pipeline.abridge_chapter(self.book, ch, keep, progress,
-                                             lambda: self._stop, claude_model=s.claude_model, style=s.style,
+                                             lambda: self._stop, claude_model=s.chapter_model(), style=s.style,
                                              voice=s.bridge_voice)
                 if self.speak and not self.book.store.no_audio(ch):      # nothing to play them between
                     try:
@@ -230,14 +230,14 @@ class ProposeDialog(QDialog):
         rng.addWidget(QLabel("to"))
         rng.addWidget(self.hi)
         rng.addStretch(1)
-        self.model = QLineEdit(settings.book_pass_model)
+        self.model = QLineEdit(settings.pass_model())
         self.keep_manual = QCheckBox("Keep the targets I set by hand")
         self.keep_manual.setChecked(True)
         self.keep_manual.setVisible(has_manual)
         form = QFormLayout()
         form.addRow("Keep overall", rng)
-        form.addRow("Claude model", self.model)
-        note = QLabel("Claude reads the whole book once, picks an overall share within the range (lower for a "
+        form.addRow("Model", self.model)
+        note = QLabel("The AI reads the whole book once, picks an overall share within the range (lower for a "
                       "padded book), and proposes a share for each chapter. You can change any of them "
                       "afterwards. This is one large request, roughly the book's length in tokens.")
         note.setWordWrap(True)
@@ -288,7 +288,8 @@ class BookSettingsDialog(QDialog):
                                              "Cut the statistics where you can.")
         self.instructions.setMinimumHeight(110)
         note = QLabel("Claude follows these when proposing targets and when choosing what to keep, on top of "
-                      "the usual rules. They apply to chapters abridged from now on.")
+                      "the usual rules and your instructions for every book (Settings → AI); where they "
+                      "disagree, these win. They apply to chapters abridged from now on.")
         note.setWordWrap(True)
         note.setObjectName("DropHint")
 
@@ -578,7 +579,11 @@ class BookView(QWidget):
         folder_btn.clicked.connect(lambda: self.book and open_path(self.book.folder))
         self.export_btn = button("Export EPUB…", tip="Save an EPUB with abridged, full or left-out chapters")
         self.export_btn.clicked.connect(self.export_dialog)
+        self.export_audio_btn = button("Export audiobook…", tip="Save the audiobook with abridged, full or left-out "
+                                       "chapters, one file per chapter, without re-encoding it")
+        self.export_audio_btn.clicked.connect(self.audiobook_dialog)
         top.addWidget(self.export_btn, 0, Qt.AlignTop)
+        top.addWidget(self.export_audio_btn, 0, Qt.AlignTop)
         top.addWidget(settings_btn, 0, Qt.AlignTop)
         top.addWidget(folder_btn, 0, Qt.AlignTop)
         actions = QHBoxLayout()
@@ -678,6 +683,7 @@ class BookView(QWidget):
             book.author,
             "EPUB" if book.epub else "no EPUB",
             (book.audio_summary() or "no audiobook") + (" (linked)" if book.is_linked else ""),
+            book.length_text() if book.audio_files else "",
             f"⚠ {len(book.missing)} linked file(s) not found: see Book settings" if book.missing else "",
             ", ".join(extras),
             (f'<a href="bookpass" style="color:{accent}">book pass: {bm["overall"]}% overall</a>' if bm else ""),
@@ -1017,6 +1023,15 @@ class BookView(QWidget):
         from .export_dialog import ExportDialog
         ExportDialog(self.book, Settings.load(), self).exec()
 
+    def audiobook_dialog(self):
+        if not self.book:
+            return
+        if not self.book.audio_files:
+            self.status.setText("This book has no audiobook to export.")
+            return
+        from .audiobook_dialog import AudiobookDialog
+        AudiobookDialog(self.book, Settings.load(), self).exec()
+
     def settings_dialog(self, tab: str = ""):
         if not self.book:
             return
@@ -1280,9 +1295,9 @@ class BookView(QWidget):
             return
         lo, hi = sorted((dlg.lo.value(), dlg.hi.value()))
         s.book_range_lo, s.book_range_hi = lo, hi
-        s.book_pass_model = dlg.model.text().strip() or s.book_pass_model
+        s.set_pass_model(dlg.model.text().strip())
         s.save()
-        self._run(ProposeWorker(self.book, lo, hi, s.book_pass_model, dlg.keep_manual.isChecked()))
+        self._run(ProposeWorker(self.book, lo, hi, s.pass_model(), dlg.keep_manual.isChecked()))
         self.bar.setRange(0, 0)                    # one long request: busy indicator
         self.stop_btn.hide()
 

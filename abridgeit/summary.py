@@ -309,7 +309,8 @@ def style_text(book: Book, opt: Options, samples) -> str:
     return styles.instructions(
         opt.style, samples, lambda prompt: _saved(path, _key("style", prompt, opt.model)),
         lambda prompt, guide: _write(path, {"key": _key("style", prompt, opt.model), "data": guide}),
-        lambda prompt: ask_claude(prompt, opt.model, "summary style", "", book.store.log_usage))
+        lambda prompt: ask_claude(prompt, opt.model, "summary style", "", book.store.log_usage,
+                                  json_reply=False))       # a style guide in prose
 
 
 def _range(v) -> tuple[int, int]:

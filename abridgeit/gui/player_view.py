@@ -10,12 +10,12 @@ from html import escape
 import time
 
 from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QComboBox, QHBoxLayout, QLabel,
-                               QLineEdit, QMainWindow, QSizePolicy, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QHBoxLayout, QLabel,
+                               QLineEdit, QMainWindow, QMenu, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from ..library import Book, Chapter
 from ..settings import Settings
-from .. import bridge_audio, skipsilence
+from .. import bridge_audio, figures, skipsilence
 from ..textprep import plain
 from ..store import Alignment, BookStore, Segment, Version
 from . import theme as th
@@ -45,6 +45,43 @@ def fmt_time(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+class ChapterTitle(QLabel):
+    """The chapter's title on a line of its own, cut short with "…" if the window is narrow, and a ▾:
+    clicking it lists the book's chapters to go to."""
+    clicked = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("PlayerTitle")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # lets the window get narrow
+        self.setCursor(Qt.PointingHandCursor)
+        self.full = ""
+
+    def set_title(self, text: str):
+        self.full = text
+        self._elide()
+
+    def _elide(self):
+        arrow = "  ▾"
+        room = max(0, self.width() - self.fontMetrics().horizontalAdvance(arrow) - 4)
+        self.setText(self.fontMetrics().elidedText(self.full, Qt.ElideRight, room) + arrow)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+
+    def changeEvent(self, e):                     # a new theme or font
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._elide()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+        else:
+            super().mousePressEvent(e)
+
+
 class _KeyFilter(QObject):
     """Player hotkeys anywhere in the window while the player is showing (but not while typing)."""
 
@@ -64,6 +101,7 @@ class _KeyFilter(QObject):
 
 
 class PlayerView(ReadingOptions, QWidget):
+    SUMMARY_TEXT = True
     theme_changed = Signal(str)
     style_changed = Signal()
     chapter_changed = Signal(str)
@@ -104,9 +142,8 @@ class PlayerView(ReadingOptions, QWidget):
         self.note_panel.hide()
 
         # ---- reader bar (top)
-        self.title = QLabel()
-        self.title.setObjectName("PlayerTitle")
-        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # lets the window get narrow
+        self.title = ChapterTitle()
+        self.title.clicked.connect(self._chapter_menu)
         self.mode_abr = button("Abridged")
         self.mode_full = button("Full")
         group = QButtonGroup(self)
@@ -126,15 +163,21 @@ class PlayerView(ReadingOptions, QWidget):
 
         bar = QWidget()
         bar.setObjectName("ReaderBar")
-        rb = QHBoxLayout(bar)
-        rb.setContentsMargins(14, 8, 14, 8)
+        rows = QVBoxLayout(bar)                  # the title on a line of its own, the controls under it
+        rows.setContentsMargins(14, 8, 14, 8)
+        rows.setSpacing(6)
+        top = QHBoxLayout()
         self.summary_btn = button("← Summary", tip="Back to the summary")
         self.summary_btn.clicked.connect(self.back_to_summary)
         self.summary_btn.hide()
-        rb.addWidget(self.summary_btn)
-        rb.addWidget(self.title, 1)
+        top.addWidget(self.summary_btn)
+        top.addWidget(self.title, 1)
+        rows.addLayout(top)
+        rb = QHBoxLayout()
+        rows.addLayout(rb)
         for w in (self.mode_abr, self.mode_full, self.version_box):
             rb.addWidget(w)
+        rb.addStretch(1)
         help_btn = button("?", flat=True, tip="Keyboard & mouse (F1)")
         help_btn.clicked.connect(self._shortcuts)
         self.find_btn = button("", flat=True, tip="Find in this chapter (Ctrl+F)")
@@ -146,6 +189,7 @@ class PlayerView(ReadingOptions, QWidget):
 
         # ---- reader
         self.reader = ReaderView()
+        self.reader.image_source = lambda src: figures.image_data(self.book, src) if self.book else None
         self.reader.sentence_clicked.connect(self._jump_to_sentence)
         self.reader.word_lookup.connect(self._lookup_word)
         # Books read without audio: the place is saved shortly after the page last moved.
@@ -199,10 +243,21 @@ class PlayerView(ReadingOptions, QWidget):
         self.status = QLabel()
         self.status.setObjectName("Meta")
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        # Only for a book with its own skip-silences choice (Book settings → Playback): switches that
+        # choice on and off. Books that follow the app's setting don't show it.
+        self.skip_box = QCheckBox("Skip silences")
+        self.skip_box.setFocusPolicy(Qt.NoFocus)
+        self.skip_box.setStyleSheet("QCheckBox { background: transparent; }")     # the bar's colour
+        self.skip_box.hide()
+        self.skip_box.clicked.connect(self._skip_box_clicked)
 
         transport = QHBoxLayout()
         transport.setSpacing(6)
-        transport.addWidget(self.status, 1)
+        status = QVBoxLayout()
+        status.setSpacing(0)
+        status.addWidget(self.skip_box)
+        status.addWidget(self.status)
+        transport.addLayout(status, 1)
         for w in (self.prev_ch, self.back_btn, self.play_btn, self.fwd_btn, self.next_ch):
             transport.addWidget(w)
         speed = QHBoxLayout()
@@ -243,7 +298,8 @@ class PlayerView(ReadingOptions, QWidget):
     def apply_style(self):
         s = self.settings
         self.reader.set_style(th.get(s.theme), s.reader_font, s.reader_font_size, s.reader_line_height,
-                              s.reader_width, s.follow_style, s.follow_color, s.auto_scroll)
+                              s.reader_width, s.follow_style, s.follow_color, s.auto_scroll, s.bridge_style,
+                              s.summary_font)
         self.speed_label.setText(f"{self.engine.rate:.2f}×")
         self._paint_icons()
         self.back_btn.setToolTip(f"Back {s.jump_back}s (←)")
@@ -251,7 +307,8 @@ class PlayerView(ReadingOptions, QWidget):
 
     def _paint_icons(self):
         t = th.get(self.settings.theme)
-        self.pin_btn.setIcon(icon("pin", t.accent if self.pin_btn.isChecked() else t.muted, 20))
+        on = self.pin_btn.isChecked()
+        self.pin_btn.setIcon(icon("pinned" if on else "pin", t.accent if on else t.muted, 20))
         self.pin_btn.setIconSize(QSize(20, 20))
         self.find_btn.setIcon(icon("search", t.muted, 20))
         self.find_btn.setIconSize(QSize(20, 20))
@@ -337,8 +394,42 @@ class PlayerView(ReadingOptions, QWidget):
     def toggle_skip(self):
         if self.store:
             self.status.setText(skipsilence.toggle(self.settings, self.store, self.engine))
+            self._refresh_skip_box()
+
+    def _refresh_skip_box(self):
+        """Show the checkbox only for a book with its own choice; checked when that's on (partly, when
+        the audiobook and Kokoro narration differ)."""
+        kinds = skipsilence.own_kinds(self.store) if self.store else []
+        show = bool(kinds) and skipsilence.available() and self.engine.can_skip_silences()
+        self.skip_box.setVisible(show)
+        if not show:
+            return
+        state = skipsilence.own_state(self.store)
+        self.skip_box.setTristate(state is None)
+        self.skip_box.setCheckState(Qt.PartiallyChecked if state is None else
+                                    Qt.Checked if state else Qt.Unchecked)
+        what = {("audiobook",): "the audiobook", ("kokoro",): "Kokoro narration"}.get(
+            tuple(kinds), "the audiobook and Kokoro narration")
+        self.skip_box.setToolTip(f"Skip silences in this book, for {what} (this book's own setting; "
+                                 "Book settings → Playback has the rest)")
+
+    def _skip_box_clicked(self):
+        on = skipsilence.own_state(self.store) is not True       # partly on: on for both
+        skipsilence.set_own(self.store, on)
+        self.engine.refresh_skip()
+        self._refresh_skip_box()
+        kinds = skipsilence.own_kinds(self.store)
+        what = " and ".join("the audiobook" if k == "audiobook" else "Kokoro narration" for k in kinds)
+        self.status.setText(f"Skip silences {'on' if on else 'off'} for {what} in this book")
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self._refresh_skip_box()           # Book settings may have changed this book's choice
 
     def _jump(self, seconds: float):
+        if self.settings.jump_scale:
+            seconds *= self.engine.rate          # the same listening time at any speed
         self.engine.skip(seconds)
         self.reader.follow()
 
@@ -360,8 +451,8 @@ class PlayerView(ReadingOptions, QWidget):
         if start_over:
             self.store.clear_positions(chapter)
         self.chapters = book.chapters()
-        self.title.setText(chapter.title)
-        self.title.setToolTip(f"{book.display_title}: {chapter.title}")
+        self.title.set_title(chapter.title)
+        self.title.setToolTip(f"{book.display_title}: {chapter.title}\nClick to go to another chapter")
         self.chapter_changed.emit(chapter.title)
         self.alignment = self.store.alignment(chapter)
         idx = self._chapter_index()
@@ -457,6 +548,7 @@ class PlayerView(ReadingOptions, QWidget):
         read = self.store.reading_place(self.chapter) if start is None and not autoplay else None
         start = start or 0.0
         self.engine.set_skip_rule(skipsilence.rule(self.settings, self.store, self.book.audio_files))
+        self._refresh_skip_box()
         self.engine.load(files, segments, start, pause_after=pause_after, gap=self.settings.bridge_pause)
         s = self.sent_by_id.get(read) if read is not None else None
         if s is not None and s.start is not None:         # it was read before it had audio: from there
@@ -535,20 +627,8 @@ class PlayerView(ReadingOptions, QWidget):
     def _bridge_segments(self, al: Alignment, segments) -> dict[int, int]:
         """For each bridge (by index), the segment it follows: -1 = before the first one.
         Bridges whose place can't be found in the audio are left out."""
-        out = {}
-        by_id = {x.id: x for x in al.sentences}
-        for i, b in enumerate(self.version.bridges):
-            if b.after < 0:
-                out[i] = -1
-                continue
-            sent = by_id.get(b.after)
-            if sent is None or sent.end is None:
-                continue
-            near = [(abs(seg.end - sent.end), j) for j, seg in enumerate(segments)
-                    if seg.file == sent.file and abs(seg.end - sent.end) < 3.0]
-            if near:
-                out[i] = min(near)[1]
-        return out
+        from ..audiobook_export import bridge_places
+        return bridge_places(al, self.version, segments)
 
     def _with_clips(self, segments, files, clips, where: dict[int, int]):
         """Segments and files with each spoken bridge played right after the part it follows."""
@@ -573,8 +653,10 @@ class PlayerView(ReadingOptions, QWidget):
         ids = v.kept_ids() if v else None
         bridges = {b.after: (bridge_sid(i), b.text) for i, b in enumerate(v.bridges)} if v else {}
         blocks: list[Block] = []
+        paras: list[int | None] = []                   # each block's paragraph, for placing pictures and dividers
         if -1 in bridges:
             blocks.append(("bridge", [bridges[-1]]))
+            paras.append(None)
         para = None
         notes: dict[str, list] = {}
         for s in al.sentences:
@@ -584,17 +666,21 @@ class PlayerView(ReadingOptions, QWidget):
             if ids is None or s.id in ids:
                 if s.para != para:
                     blocks.append(("heading" if s.kind == "heading" else "para", []))
+                    paras.append(s.para)
                     para = s.para
                 blocks[-1][1].append((s.id, s.text))
             if s.id in bridges and s.id >= 0:
                 blocks.append(("bridge", [bridges[s.id]]))
+                paras.append(None)
                 para = None
         if notes and ids is None:
             blocks.append(("notes_heading", [(None, "Notes")]))
             for n, parts in enumerate(notes.values(), start=1):
                 sid, text = parts[0]
                 blocks.append(("note", [(sid, f"{n}.  {text}")] + parts[1:]))
-        return blocks
+        paras += [None] * (len(blocks) - len(paras))
+        kept = None if ids is None else {s.para for s in al.sentences if s.id in ids and s.kind != "note"}
+        return figures.insert(blocks, paras, figures.for_chapter(self.book, self.chapter), kept)
 
     def _index_sentences(self):
         timed = sorted([(s.file, s.start, s.id) for s in self.alignment.sentences
@@ -690,6 +776,35 @@ class PlayerView(ReadingOptions, QWidget):
             self.reader.follow()
             if not self.engine.playing:
                 self.engine.play()
+
+    def chapter_menu_items(self) -> list[tuple[str, bool, bool]]:
+        """For the title's menu: each chapter's (label, current, no audio). The label has the share the
+        chapter's chosen version keeps after a tab, which the menu shows at the right."""
+        here = self._chapter_index()
+        out = []
+        for i, c in enumerate(self.chapters):
+            keep = self.store.active(c)
+            out.append((c.title.replace("&", "&&") + (f"\t{keep}% kept" if keep is not None else ""),
+                        i == here, self.store.no_audio(c)))
+        return out
+
+    def _chapter_menu(self):
+        if not self.book or not self.chapters:
+            return
+        menu = QMenu(self)
+        for i, (label, current, no_audio) in enumerate(self.chapter_menu_items()):
+            # "No audio" chapters (notes, an index…) can still be read, so they stay clickable
+            act = menu.addAction(label.replace("\t", "\tno audio · ", 1) if no_audio and "\t" in label
+                                 else label + "\tno audio" if no_audio else label)
+            act.setCheckable(True)
+            act.setChecked(current)
+            act.setData(i)
+        here = next((a for a in menu.actions() if a.isChecked()), None)
+        if here:
+            menu.setActiveAction(here)
+        picked = menu.exec(self.title.mapToGlobal(self.title.rect().bottomLeft()))
+        if picked is not None and picked.data() != self._chapter_index():
+            self.open_chapter(self.book, self.chapters[picked.data()], autoplay=self.engine.active)
 
     def _step_chapter(self, d: int):
         idx = self._chapter_index() + d

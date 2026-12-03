@@ -49,7 +49,14 @@ SKIP = {"script", "style", "head", "title", "meta", "noscript"}
 MEDIA = {"img", "svg", "image", "video", "audio", "object", "math"}
 NOT_INSIDE = {"li", "ul", "ol", "dl", "dt", "dd", "table", "tbody", "thead", "tfoot", "tr", "td", "th",
               "caption", "figcaption"}
-BRIDGE_STYLE = "font-style: italic; margin: 0.8em 2em; text-indent: 0;"
+BRIDGE_STYLES = {
+    "italic": "font-style: italic; margin: 0.8em 2em; text-indent: 0;",
+    # editorial: sans-serif, softer ink and a thin line down the left; no fixed colours, so it suits the
+    # reading app's light, sepia and dark modes (the line takes the text's colour, softened with it)
+    "accented": "font-family: sans-serif; font-style: normal; margin: 0.8em 0 0.8em 0.2em; "
+                "padding-left: 1.2em; border-left: 2px solid currentColor; opacity: 0.8; text-indent: 0;",
+}
+BRIDGE_STYLE = BRIDGE_STYLES["italic"]
 WORD = re.compile(r"\w+")
 
 Progress = Callable[[str, float], None]
@@ -444,10 +451,10 @@ def _abridge_unit(page: _Page, unit, toks: list[_Tok], kept: set[int]) -> bool:
     return True
 
 
-def _bridge_element(text: str, ns: str | None):
+def _bridge_element(text: str, ns: str | None, style: str = "italic"):
     p = etree.Element(f"{{{ns}}}p" if ns else "p")
     p.set("class", "abridgeit-bridge")
-    p.set("style", BRIDGE_STYLE)
+    p.set("style", BRIDGE_STYLES.get(style, BRIDGE_STYLE))
     p.text = re.sub(r"[*_]{1,2}([^*_]+)[*_]{1,2}", r"\1", text).strip()
     return p
 
@@ -479,8 +486,9 @@ class ExportReport:
 
 
 def export(book: Book, rows: list[ChapterRow], out: Path, progress: Progress = lambda *_: None,
-           overlay: bool = False) -> ExportReport:
-    """Write the EPUB. overlay: also embed the audio, synced to the text (EPUB 3 Media Overlays)."""
+           overlay: bool = False, bridge_style: str = "italic") -> ExportReport:
+    """Write the EPUB. overlay: also embed the audio, synced to the text (EPUB 3 Media Overlays).
+    bridge_style: how bridges look, "italic" or "accented" (as in the reader's Aa → Summary text)."""
     from .epub import book_chunks
     from . import _epub2md as e2m
     progress("Reading the EPUB…", 0.05)
@@ -559,7 +567,7 @@ def export(book: Book, rows: list[ChapterRow], out: Path, progress: Progress = l
                 last_inserted: dict[int, object] = {}
                 for bi, b in enumerate(v.bridges):
                     anchor = bridge_after.get(b.after)
-                    el = _bridge_element(b.text, etree.QName(page.body).namespace)
+                    el = _bridge_element(b.text, etree.QName(page.body).namespace, bridge_style)
                     if anchor is None and b.after < 0:
                         if c in started:
                             continue

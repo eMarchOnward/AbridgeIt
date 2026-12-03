@@ -259,9 +259,17 @@ class BookStore:
             return ""
         tokens_in = sum(r.get("input_tokens", 0) for r in rows)
         tokens_out = sum(r.get("output_tokens", 0) for r in rows)
-        cost = sum(r.get("cost_usd", 0) or 0 for r in rows)
-        return (f"Claude: {len(rows)} call{'s' * (len(rows) != 1)}, {tokens_in / 1000:,.0f}k tokens in, "
-                f"{tokens_out / 1000:,.1f}k out (≈${cost:.2f} at API prices)")
+        sub = [r for r in rows if not r.get("provider")]           # Claude Code: what it would cost
+        api = [r for r in rows if r.get("provider")]                # your key: what it did cost
+        price = []
+        if sub:
+            price.append(f"≈${sum(r.get('cost_usd') or 0 for r in sub):.2f} at API prices")
+        if api:
+            known = [r for r in api if r.get("cost_usd") is not None]
+            price.append(f"${sum(r['cost_usd'] for r in known):.2f} on your API key"
+                         + (" so far as reported" if len(known) < len(api) else ""))
+        return (f"AI: {len(rows)} call{'s' * (len(rows) != 1)}, {tokens_in / 1000:,.0f}k tokens in, "
+                f"{tokens_out / 1000:,.1f}k out ({'; '.join(price)})")
 
     # chapters marked as not narrated: never looked for in the audio, read and abridged as text
     def no_audio(self, ch: Chapter) -> bool:

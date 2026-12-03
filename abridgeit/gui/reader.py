@@ -1,15 +1,19 @@
 """The reading page: chapter text in a centred column, the spoken sentence underlined or highlighted.
 
-Content is a list of blocks: ("heading" | "para" | "bridge", [(sentence id | None, text), ...]).
-Clicking a sentence asks the player to jump there.
+Content is a list of blocks: ("heading" | "para" | "bridge", [(sentence id | None, text), ...]), and
+pictures and section breaks: ("picture", [(None, path in the EPUB)]) and ("divider", [(None, "image:" + an
+image's path, or the book's ornament text, or "" for a rule)]). Alt+clicking a sentence asks the player to jump there;
+clicking a picture shows it full size.
 """
 from __future__ import annotations
 
+import re
 import time
 
-from PySide6.QtCore import QPoint, QPointF, Qt, Signal
-from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat)
-from PySide6.QtWidgets import QTextBrowser, QTextEdit
+from PySide6.QtCore import QPoint, QPointF, Qt, QUrl, Signal
+from PySide6.QtGui import (QColor, QFont, QImage, QPainter, QPen, QPixmap, QTextBlockFormat, QTextCharFormat,
+                           QTextCursor, QTextDocument, QTextFormat, QTextImageFormat)
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QScrollArea, QTextBrowser, QTextEdit, QVBoxLayout
 
 from .find_bar import Findable
 from .theme import Theme
@@ -17,6 +21,35 @@ from .theme import Theme
 Block = tuple[str, list[tuple[int | None, str]]]
 UNDERLINE_GAP = 0.33         # how far into the space between lines the underline sits
 MANUAL_SCROLL_HOLD = 6.0      # seconds auto-scroll waits after the reader scrolls by hand
+BOLD = re.compile(r"\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*", re.S)
+ITALIC = re.compile(r"(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])", re.S)
+
+
+def emphasis(texts: list[str]) -> list[list[tuple[str, bool]]]:
+    """A paragraph's sentences as runs of (text, italic), the book's *italics* and **bold** markers
+    taken out. Italics show as italics (they may run across sentences); bold shows as plain text.
+    A lone asterisk (a footnote mark, say) stays as it is."""
+    joined = " ".join(texts)
+    drop, italic = set(), [False] * len(joined)
+    for m in BOLD.finditer(joined):
+        drop.update((m.start(), m.start() + 1, m.end() - 2, m.end() - 1))
+    view = "".join("\x01" if i in drop else c for i, c in enumerate(joined))
+    for m in ITALIC.finditer(view):
+        drop.update((m.start(), m.end() - 1))
+        italic[m.start(1):m.end(1)] = [True] * (m.end(1) - m.start(1))
+    out, at = [], 0
+    for text in texts:
+        runs: list[tuple[str, bool]] = []
+        for i in range(at, at + len(text)):
+            if i in drop:
+                continue
+            if runs and runs[-1][1] == italic[i]:
+                runs[-1] = (runs[-1][0] + joined[i], italic[i])
+            else:
+                runs.append((joined[i], italic[i]))
+        out.append(runs)
+        at += len(text) + 1
+    return out
 
 
 class ReaderView(Findable):
@@ -42,13 +75,22 @@ class ReaderView(Findable):
         self.font_family, self.font_size, self.line_height, self.column = "Georgia", 15, 160, 760
         self.follow_style, self.follow_color = "underline", ""   # "" = the theme's colour
         self.auto_scroll = True       # off: the page only moves when the reader scrolls or jumps
+        self.bridge_style = "italic"  # or "accented": sans-serif, softer ink, an accent line down the left
+        self._accented: list[int] = []              # block numbers of accented bridges, for their line
+        self.summary_font = ""        # bridges' font: "" = sans-serif when accented, else the main font
+        self.image_source = lambda src: None     # a picture's bytes, by its path in the EPUB
+        self._images: dict[str, QImage] = {}
+        self._tints: dict[tuple[str, str], QImage] = {}
+        self.anchorClicked.connect(self._open_picture)
         # Only real user scrolling pauses auto-follow: wheel (below) and scroll-bar actions.
         self.verticalScrollBar().actionTriggered.connect(self._on_scroll)
 
     # ------------------------------------------------------------ content & style
     def set_style(self, theme: Theme, family: str, size: int, line_height: int, column: int,
-                  follow_style: str = "underline", follow_color: str = "", auto_scroll: bool = True):
+                  follow_style: str = "underline", follow_color: str = "", auto_scroll: bool = True,
+                  bridge_style: str = "italic", summary_font: str = ""):
         self.theme, self.font_family, self.font_size = theme, family, size
+        self.bridge_style, self.summary_font = bridge_style, summary_font
         self.line_height, self.column = line_height, column
         self.follow_style, self.follow_color = follow_style, follow_color
         self.auto_scroll = auto_scroll
@@ -117,6 +159,7 @@ class ReaderView(Findable):
         root.setBottomMargin(self.viewport().height() // 2)   # room to scroll the last lines up
         doc.rootFrame().setFrameFormat(root)
         self.spans = {}
+        self._accented = []
         cur = QTextCursor(doc)
 
         base = QTextCharFormat()
@@ -141,7 +184,18 @@ class ReaderView(Findable):
                 fmt.setFontPointSize(self.font_size * 1.45)
                 fmt.setFontWeight(QFont.Weight.Bold)
                 bf = block_fmt(para_gap * (0.4 if first else 1.6), para_gap * 0.8)
+            elif kind == "bridge" and self.bridge_style == "accented":
+                # editorial, not the author's: a plain sans-serif in slightly softer ink, an accent line
+                # down the left (painted in paintEvent) and no box around it
+                fmt.setFontFamilies([self.summary_font or QApplication.font().family()])
+                fmt.setForeground(_mix(QColor(t.reader_text), QColor(t.reader_bg), 0.15))
+                bf = block_fmt(para_gap * 0.3, para_gap * 1.1)
+                bf.setLeftMargin(self.font_size * 1.35)
+                bf.setLineHeight(max(100, self.line_height - 15),
+                                 QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
             elif kind == "bridge":
+                if self.summary_font:
+                    fmt.setFontFamilies([self.summary_font])
                 fmt.setFontItalic(True)
                 fmt.setForeground(QColor(t.bridge))
                 fmt.setFontPointSize(self.font_size * 0.95)
@@ -156,6 +210,11 @@ class ReaderView(Findable):
                 fmt.setForeground(QColor(t.bridge))
                 fmt.setFontPointSize(self.font_size * 0.85)
                 bf = block_fmt(0, para_gap * 0.6, indent=self.font_size * 1.2)
+            elif kind in ("picture", "divider"):
+                bf = block_fmt(para_gap * (0.6 if kind == "divider" else 0.8), para_gap * 1.2)
+                bf.setAlignment(Qt.AlignHCenter)
+                bf.setLineHeight(100, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)   # no gap under it
+                fmt.setForeground(QColor(t.muted))
             elif kind == "message":
                 fmt.setForeground(QColor(t.bridge))
                 fmt.setFontItalic(True)
@@ -168,16 +227,28 @@ class ReaderView(Findable):
                 first = False
             else:
                 cur.insertBlock(bf)
-            if kind == "bridge":
+            if kind == "bridge" and self.bridge_style == "accented":
+                self._accented.append(cur.block().blockNumber())
+            elif kind == "bridge":
                 mark = QTextCharFormat(fmt)
                 mark.setFontItalic(False)
                 cur.insertText("⟡  ", mark)
-            for n, (sid, text) in enumerate(sentences):
-                text = text.strip().replace("\n", " ")
+            if kind in ("picture", "divider"):
+                self._insert_figure(cur, kind, sentences[0][1], fmt)
+                continue
+            texts = [text.strip().replace("\n", " ") for _, text in sentences]
+            if kind == "bridge":                           # Claude's *emphasis* round the whole bridge
+                runs = [[(re.sub(r"[*_]{1,2}([^*_]+)[*_]{1,2}", r"\1", t), False)] for t in texts]
+            else:
+                runs = emphasis(texts)
+            slanted = QTextCharFormat(fmt)
+            slanted.setFontItalic(not fmt.fontItalic())    # the same font, its italic
+            for n, ((sid, _), parts) in enumerate(zip(sentences, runs)):
                 if n:
                     cur.insertText(" ", fmt)
                 start = cur.position()
-                cur.insertText(text, fmt)
+                for text, it in parts:
+                    cur.insertText(text, slanted if it else fmt)
                 if sid is not None:
                     self.spans[sid] = (start, cur.position())
         # Building the text leaves the widget's own cursor at the very end, and Qt keeps that cursor
@@ -189,6 +260,48 @@ class ReaderView(Findable):
         self._update_margins()
         self.verticalScrollBar().setValue(scroll)
         self._auto_scrolling = False
+
+    # ------------------------------------------------------------ pictures
+    def _image(self, src: str) -> QImage | None:
+        if src not in self._images:
+            data = self.image_source(src) if src else None
+            img = QImage.fromData(data) if data else QImage()
+            self._images[src] = img
+        img = self._images[src]
+        return None if img.isNull() else img
+
+    def _insert_figure(self, cur: QTextCursor, kind: str, src: str, fmt: QTextCharFormat):
+        image = kind == "picture" or src.startswith("image:")
+        src = src[len("image:"):] if src.startswith("image:") else src
+        img = self._image(src) if image else None
+        if img is None:
+            if kind == "divider":
+                cur.insertText(src if src and not image else "*   *   *", fmt)
+            return
+        name = f"figure:{kind}:{src}:{self.theme.muted if kind == 'divider' else ''}"
+        if kind == "divider":                               # an ornament in the page's own colour
+            key = (src, self.theme.muted)
+            if key not in self._tints:
+                self._tints[key] = _tinted(img, QColor(self.theme.muted))
+            img = self._tints[key]
+        self.document().addResource(QTextDocument.ImageResource, QUrl(name), img)
+        f = QTextImageFormat()
+        f.setName(name)
+        width = min(img.width(), max(40, self.column - 8))
+        f.setWidth(width)
+        f.setHeight(img.height() * width / max(1, img.width()))
+        if kind == "picture":
+            f.setAnchor(True)
+            f.setAnchorHref("picture:" + src)
+            f.setToolTip("Click to see it full size")
+        cur.insertImage(f)
+
+    def _open_picture(self, url: QUrl):
+        src = url.toString()
+        if src.startswith("picture:"):
+            img = self._image(src[len("picture:"):])
+            if img is not None:
+                PictureDialog(img, self.window()).exec()
 
     # ------------------------------------------------------------ column width
     def resizeEvent(self, e):
@@ -296,6 +409,8 @@ class ReaderView(Findable):
     # ------------------------------------------------------------ underline
     def paintEvent(self, e):
         super().paintEvent(e)
+        if self._accented and self.theme:
+            self._paint_accent_lines()
         span = self.spans.get(self.current) if self.current is not None else None
         if not span or not self.theme or self.follow_style != "underline":
             return
@@ -307,6 +422,34 @@ class ReaderView(Findable):
         painter.setPen(pen)
         for x1, x2, y in self._underline_runs(span):
             painter.drawLine(QPointF(x1, y), QPointF(x2, y))
+        painter.end()
+
+    def _paint_accent_lines(self):
+        """The thin line down the left of each accented bridge, in the theme's accent, kept faint."""
+        doc, layout_ = self.document(), self.document().documentLayout()
+        dx, dy = -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
+        color = QColor(self.theme.accent)
+        color.setAlphaF(0.55)
+        painter = QPainter(self.viewport())
+        pen = QPen(color, 3)
+        pen.setCapStyle(Qt.FlatCap)
+        painter.setPen(pen)
+        h = self.viewport().height()
+        for n in self._accented:
+            block = doc.findBlockByNumber(n)
+            if not block.isValid():
+                continue
+            lay = block.layout()
+            if not lay.lineCount():
+                continue
+            first, last = lay.lineAt(0), lay.lineAt(lay.lineCount() - 1)
+            y0 = lay.position().y()                    # from the text's first line to its last
+            top = y0 + first.y() + dy
+            bottom = y0 + last.y() + last.ascent() + last.descent() + dy
+            if bottom < 0 or top > h:
+                continue
+            x = layout_.blockBoundingRect(block).left() + dx + 1.5
+            painter.drawLine(QPointF(x, top + 1), QPointF(x, bottom))
         painter.end()
 
     def _underline_runs(self, span: tuple[int, int]) -> list[tuple[float, float, float]]:
@@ -346,3 +489,49 @@ class ReaderView(Findable):
 def _x(line, pos: int) -> float:
     r = line.cursorToX(pos)
     return r[0] if isinstance(r, tuple) else r
+
+
+def _tinted(img: QImage, color: QColor) -> QImage:
+    """An ornament redrawn in one colour: dark parts solid, light parts (a JPEG's white ground) clear."""
+    src = img.convertToFormat(QImage.Format_ARGB32)
+    out = QImage(src.size(), QImage.Format_ARGB32)
+    r, g, b = color.red(), color.green(), color.blue()
+    for y in range(src.height()):
+        for x in range(src.width()):
+            c = src.pixelColor(x, y)
+            ink = (255 - (c.red() * 299 + c.green() * 587 + c.blue() * 114) // 1000) * c.alpha() // 255
+            out.setPixelColor(x, y, QColor(r, g, b, ink))
+    return out
+
+
+class PictureDialog(QDialog):
+    """A picture at full size (scaled down to fit the screen). Click or Esc to close."""
+
+    def __init__(self, img: QImage, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Picture")
+        screen = (parent.screen() if parent else self.screen()).availableGeometry()
+        pix = QPixmap.fromImage(img)
+        if pix.width() > screen.width() * 0.9 or pix.height() > screen.height() * 0.85:
+            pix = pix.scaled(int(screen.width() * 0.9), int(screen.height() * 0.85), Qt.KeepAspectRatio,
+                             Qt.SmoothTransformation)
+        label = QLabel()
+        label.setPixmap(pix)
+        label.setAlignment(Qt.AlignCenter)
+        area = QScrollArea()
+        area.setWidget(label)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QScrollArea.NoFrame)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(area)
+        self.resize(pix.width() + 4, pix.height() + 4)
+
+    def mouseReleaseEvent(self, e):
+        self.accept()
+
+
+def _mix(a: QColor, b: QColor, t: float) -> QColor:
+    """a moved t of the way towards b (text softened towards the page)."""
+    return QColor(round(a.red() + (b.red() - a.red()) * t), round(a.green() + (b.green() - a.green()) * t),
+                  round(a.blue() + (b.blue() - a.blue()) * t))

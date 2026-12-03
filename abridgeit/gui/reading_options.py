@@ -1,5 +1,6 @@
 """The Aa menu, the same in the player and the summary window: text size, font, line height, theme, and how what's
-being spoken is marked and followed. Both windows use the same settings."""
+being spoken is marked and followed. Both windows use the same settings. The player, which shows bridges, also has
+a font and a look for them (Summary font, Summary text)."""
 from __future__ import annotations
 
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPixmap, QShortcut
@@ -26,8 +27,16 @@ def swatch(hex_: str) -> QIcon:
     return QIcon(pm)
 
 
+BRIDGE_STYLES = [
+    ("italic", "Italic", "Indented italics, as the book's own text"),
+    ("accented", "Accented", "Set apart as editorial notes: a plain sans-serif in slightly softer ink, with a thin "
+                             "accent line down the left"),
+]
+
+
 class ReadingOptions:
     """For a window with settings, apply_style(), theme_changed(str) and style_changed() signals."""
+    SUMMARY_TEXT = False         # the window shows bridges, so offers how they look
 
     def _view_button(self) -> QPushButton:
         btn = button("Aa", tip="Text size, font, line height and theme (Ctrl+plus and Ctrl+minus: text size)")
@@ -50,16 +59,15 @@ class ReadingOptions:
         size = s.reader_font_size
         m.addAction(f"Larger text ({size + 1} pt)	Ctrl++", lambda: self._font_step(1)).setEnabled(size < FONT_MAX)
         m.addAction(f"Smaller text ({size - 1} pt)	Ctrl+-", lambda: self._font_step(-1)).setEnabled(size > FONT_MIN)
-        fonts = m.addMenu("Font")
         have = set(QFontDatabase.families())
-        for names in FONTS:
-            fonts.addSeparator()
-            for name in names:
-                if name in have or name == s.reader_font:
-                    a = fonts.addAction(name, lambda name=name: self._set_font(name))
-                    a.setFont(QFont(name, 11))
-                    a.setCheckable(True)
-                    a.setChecked(name == s.reader_font)
+        fonts = m.addMenu("Main font" if self.SUMMARY_TEXT else "Font")
+        self._font_list(fonts, have, s.reader_font, self._set_font)
+        if self.SUMMARY_TEXT:
+            summary = m.addMenu("Summary font")
+            a = summary.addAction("Automatic (sans-serif when accented)", lambda: self._set_summary_font(""))
+            a.setCheckable(True)
+            a.setChecked(not s.summary_font)
+            self._font_list(summary, have, s.summary_font, self._set_summary_font)
         lines = m.addMenu("Line height")
         for lh in LINE_HEIGHTS:
             a = lines.addAction(f"{lh / 100:.2f}", lambda lh=lh: self._set_line_height(lh))
@@ -70,6 +78,14 @@ class ReadingOptions:
             a = themes.addAction(name, lambda name=name: self.theme_changed.emit(name))
             a.setCheckable(True)
             a.setChecked(name == th.get(s.theme).name)
+        if self.SUMMARY_TEXT:
+            looks = m.addMenu("Summary text")
+            looks.setToolTipsVisible(True)
+            for style, label, tip in BRIDGE_STYLES:
+                a = looks.addAction(label, lambda style=style: self._set_bridge_style(style))
+                a.setToolTip(tip)
+                a.setCheckable(True)
+                a.setChecked(s.bridge_style == style)
         m.addSeparator()
         for style, label in (("underline", "Underline the spoken sentence"),
                              ("highlight", "Highlight the spoken sentence"),
@@ -94,6 +110,21 @@ class ReadingOptions:
         a.setChecked(s.auto_scroll)
         self._more_options(m)
 
+    @staticmethod
+    def _font_list(menu: QMenu, have: set[str], current: str, choose):
+        for names in FONTS:
+            menu.addSeparator()
+            for name in names:
+                if name in have or name == current:
+                    a = menu.addAction(name, lambda name=name: choose(name))
+                    a.setFont(QFont(name, 11))
+                    a.setCheckable(True)
+                    a.setChecked(name == current)
+
+    def _set_summary_font(self, family: str):
+        self.settings.summary_font = family
+        self._restyle()
+
     def _restyle(self):
         self.settings.save()
         self.apply_style()
@@ -111,6 +142,10 @@ class ReadingOptions:
 
     def _set_line_height(self, lh: int):
         self.settings.reader_line_height = lh
+        self._restyle()
+
+    def _set_bridge_style(self, style: str):
+        self.settings.bridge_style = style
         self._restyle()
 
     def _toggle_auto_scroll(self):

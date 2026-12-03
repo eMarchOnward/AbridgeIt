@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel
                                QVBoxLayout, QWidget)
 
 from .. import covers, summary
-from ..audio import format_duration
 from ..library import Book, title_key
 from . import theme as th
 from .common import button, dropped_paths, icon, restyle
@@ -157,7 +156,7 @@ class BookCard(QFrame):
         else:
             bits.append(f'<span style="color:{t.warn}">no EPUB</span>')
         if b.audio_files:
-            bits.append(f"{b.audio_summary()} · {format_duration(b.audio_length())}")
+            bits.append(" · ".join(x for x in (b.audio_summary(), b.length_text()) if x))
         else:
             bits.append(f'<span style="color:{t.warn}">no audiobook</span>')
         if b.missing:

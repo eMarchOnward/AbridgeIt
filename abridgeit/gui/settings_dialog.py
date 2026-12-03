@@ -1,11 +1,15 @@
 """The Settings dialog: General, Playback, Skip silences, AI and Voices (text-to-speech) tabs."""
 from __future__ import annotations
 
+import os
+import threading
+
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QSpinBox, QTabWidget, QVBoxLayout,
+                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QSpinBox, QTabWidget, QVBoxLayout,
                                QWidget)
 
-from .. import bridge_audio, styles, voices
+from .. import ai, bridge_audio, styles, voices
 from ..settings import Settings
 from . import theme as th
 from .common import button
@@ -43,6 +47,43 @@ def _combo(items: dict[str, str], current: str) -> QComboBox:
         box.addItem(label, data)
     box.setCurrentIndex(max(0, box.findData(current)))
     return box
+
+
+class _Background(QObject):
+    """Runs fn on a thread; done(result, error) arrives back on the window's thread."""
+    done = Signal(object, str)
+
+    def start(self, fn):
+        def run():
+            try:
+                self.done.emit(fn(), "")
+            except Exception as exc:
+                self.done.emit(None, str(exc))
+        threading.Thread(target=run, daemon=True).start()
+
+
+def _model_box(current: str) -> QComboBox:
+    box = QComboBox()
+    box.setEditable(True)
+    box.setInsertPolicy(QComboBox.NoInsert)
+    box.setEditText(current)
+    box.lineEdit().setPlaceholderText("e.g. anthropic/claude-sonnet-5.5, google/gemini-2.5-pro")
+    return box
+
+
+def _model_of(box: QComboBox) -> str:
+    """The model id: the chosen list entry's, or what was typed."""
+    text = box.currentText().strip()
+    i = box.findText(text)
+    return (box.itemData(i) or text) if i >= 0 else text
+
+
+def _model_of_text(found, text: str) -> str:
+    """A typed or listed model, shown as its list entry when it's in the list."""
+    for m in found:
+        if text in (m.id, m.label()):
+            return m.label()
+    return text
 
 
 def _page(form: QFormLayout, *extra) -> QWidget:
@@ -146,6 +187,11 @@ class SettingsDialog(QDialog):
         form = QFormLayout()
         form.addRow("Jump back (←)", self.jump_back)
         form.addRow("Jump forward (→)", self.jump_forward)
+        self.jump_scale = QCheckBox("Scale with playback speed")
+        self.jump_scale.setChecked(s.jump_scale)
+        self.jump_scale.setToolTip("Jumps cover the same listening time at any speed: at 2×, a 10 s jump moves 20 s "
+                                   "of the audiobook")
+        form.addRow("", self.jump_scale)
         form.addRow("Speed step (↑/↓)", self.speed_step)
         form.addRow("Text column width", self.reader_width)
         form.addRow("Spoken sentence", self.follow)
@@ -177,7 +223,56 @@ class SettingsDialog(QDialog):
     # ------------------------------------------------------------ AI
     def _ai_tab(self) -> QWidget:
         s = self.settings
-        self.provider = _combo({"claude": "Claude Code (claude -p, your Claude subscription)"}, s.ai_provider)
+        self.provider = _combo({p: v[0] for p, v in ai.PROVIDERS.items()}, s.ai_provider)
+        self.provider.currentIndexChanged.connect(lambda _: self._provider_changed())
+        # your own key: OpenRouter or another OpenAI-compatible endpoint
+        self.api_base = QLineEdit(s.api_base)
+        self.api_base.setPlaceholderText("https://…/v1, e.g. https://api.openai.com/v1")
+        self.api_key = QLineEdit()
+        self.api_key.setEchoMode(QLineEdit.Password)
+        self.forget_key = button("Forget", tip="Remove the saved key from Windows Credential Manager")
+        self.forget_key.clicked.connect(self._forget_key)
+        key_row = QHBoxLayout()
+        key_row.addWidget(self.api_key, 1)
+        key_row.addWidget(self.forget_key)
+        self.api_model = _model_box(s.api_model)
+        self.api_pass_model = _model_box(s.api_pass_model)
+        self.api_pass_model.lineEdit().setPlaceholderText("the same as for chapter plans")
+        load = button("Load models", tip="List the endpoint's models (OpenRouter also shows context and prices)")
+        load.clicked.connect(self._load_models)
+        test = button("Test", tip="Send a one-word request with the chapter-plans model")
+        test.clicked.connect(self._test_api)
+        # sent only when set: some models refuse a temperature, and each has its own output limit
+        self.api_max_tokens = _spin(0, 1_000_000, s.api_max_tokens, " tokens", 1000)
+        self.api_max_tokens.setSpecialValueText("Endpoint default")
+        self.api_max_tokens.setToolTip("The longest reply asked for. Leave it at the endpoint's default unless "
+                                       "replies get cut off; a reasoning model's thinking counts toward it.")
+        self.api_temperature = _dspin(-0.1, 2.0, s.api_temperature if s.api_temperature >= 0 else -0.1, 0.1,
+                                      decimals=1)
+        self.api_temperature.setSpecialValueText("Endpoint default")
+        self.api_temperature.setToolTip("Lower is steadier (0.3–0.5 suits picking sentences). Some reasoning "
+                                        "models refuse any temperature: leave it at the default for those.")
+        reset = button("Reset to defaults", tip="Back to the endpoint's own max tokens and temperature")
+        reset.clicked.connect(self._reset_api)
+        tuning = QHBoxLayout()
+        tuning.addWidget(QLabel("Max output"))
+        tuning.addWidget(self.api_max_tokens)
+        tuning.addSpacing(12)
+        tuning.addWidget(QLabel("Temperature"))
+        tuning.addWidget(self.api_temperature)
+        tuning.addStretch(1)
+        for box in (self.api_max_tokens, self.api_temperature):
+            box.setMinimumWidth(170)
+        self.tuning = tuning
+        self.api_status = QLabel()
+        self.api_status.setObjectName("Meta")
+        self.api_status.setWordWrap(True)
+        self.api_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        api_buttons = QHBoxLayout()
+        api_buttons.addWidget(load)
+        api_buttons.addWidget(test)
+        api_buttons.addWidget(reset)
+        api_buttons.addWidget(self.api_status, 1)
         self.claude_model = QLineEdit(s.claude_model)
         self.claude_model.setPlaceholderText("opus, sonnet, haiku, or a full model name")
         self.book_pass_model = QLineEdit(s.book_pass_model)
@@ -185,17 +280,110 @@ class SettingsDialog(QDialog):
         self.style = _combo({name: f"{name}: {st.description}" for name, st in styles.STYLES.items()}, s.style)
         self.wording = _combo({"author": "“The author describes…”", "plain": "Plain summary"}, s.bridge_voice)
         self.keep = _spin(10, 100, s.keep_percent, " %", 5)
-        form = QFormLayout()
+        self.general_instructions = QPlainTextEdit(s.abridge_instructions)
+        self.general_instructions.setPlaceholderText(
+            "Optional, for every book, e.g. Keep all dialogue.\nWrite bridges in one or two sentences.")
+        self.general_instructions.setFixedHeight(70)
+        self.general_instructions.setToolTip(
+            "Followed when proposing targets and choosing what to keep, in every book, on top of the usual rules.\n"
+            "A book's own instructions (Book settings) come after these and win where the two disagree.\n"
+            "They apply to chapters abridged from now on.")
+        form = self.ai_form = QFormLayout()
         form.addRow("AI", self.provider)
         form.addRow("Model: chapter plans", self.claude_model)
         form.addRow("Model: book pass", self.book_pass_model)
+        form.addRow("Endpoint URL", self.api_base)
+        form.addRow("API key", key_row)
+        self.key_row = key_row
+        form.addRow("Model: chapter plans", self.api_model)
+        form.addRow("Model: book pass", self.api_pass_model)
+        form.addRow("Tuning", tuning)
+        form.addRow("", api_buttons)
+        self.api_buttons = api_buttons
         form.addRow("Abridgment style", self.style)
         form.addRow("Bridge wording", self.wording)
         form.addRow("Default share to keep", self.keep)
-        return _page(form, _note(
-            "Chapter plans pick the sentences to keep and write the bridges; the book pass reads the whole "
-            "book once to propose chapter targets. Each book page shows the tokens used so far. A book can "
-            "override the style and default share in its Book settings."))
+        form.addRow("Instructions for\nevery book", self.general_instructions)
+        self.ai_note = _note("")
+        page = _page(form, self.ai_note, _note(
+            "Chapter plans pick the sentences to keep and write the bridges (summaries use the same model); "
+            "the book pass reads the whole book once to propose chapter targets. Each book page shows the "
+            "tokens used so far. A book can override the style and default share in its Book settings."))
+        self._provider_changed()
+        return page
+
+    def _provider_changed(self):
+        p = self.provider.currentData()
+        api, f = p != "claude", self.ai_form
+        f.setRowVisible(self.claude_model, not api)
+        f.setRowVisible(self.book_pass_model, not api)
+        f.setRowVisible(self.api_base, p == "openai")
+        for row in (self.key_row, self.api_model, self.api_pass_model, self.tuning, self.api_buttons):
+            f.setRowVisible(row, api)
+        self.api_status.setText("")
+        self._key_hint()
+        self.ai_note.setVisible(api)
+        self.ai_note.setText(
+            "Your key is kept in Windows Credential Manager, not in AbridgeIt's settings file, and is sent only "
+            "to this endpoint. You pay the provider for each call; each book page shows what it has cost. The "
+            "book pass sends the whole book in one request (often 150–250k tokens), so its model needs a context "
+            "window that large. The prompts were written for Claude: other models may need more retries or "
+            "follow the rules less well. Replies are asked for as JSON (JSON mode) wherever the model has it.")
+
+    def _key_hint(self):
+        p = self.provider.currentData()
+        if p == "claude":
+            return
+        env = ai.PROVIDERS[p][2]
+        saved = ai.saved_key(p)
+        self.api_key.setPlaceholderText(
+            "Saved (type a new key to replace it)" if saved else
+            f"Using {env} from the environment" if env and os.environ.get(env) else "Paste your API key")
+        self.forget_key.setEnabled(saved)
+
+    def _forget_key(self):
+        ai.set_key(self.provider.currentData(), "")
+        self.api_key.clear()
+        self._key_hint()
+
+    def _endpoint(self) -> ai.Endpoint:
+        """The endpoint as the dialog has it now, saved or not."""
+        p = self.provider.currentData()
+        base = ai.PROVIDERS[p][1] or self.api_base.text().strip()
+        return ai.Endpoint(p, base.rstrip("/"), self.api_key.text().strip() or ai.get_key(p))
+
+    def _background(self, fn, then, busy: str):
+        self.api_status.setText(busy)
+        job = _Background(self)
+        job.done.connect(lambda result, error: (then(result) if not error else
+                                                self.api_status.setText(f"⚠ {error}")))
+        job.start(fn)
+
+    def _load_models(self):
+        def show(found):
+            for box in (self.api_model, self.api_pass_model):
+                text = box.currentText()
+                box.clear()
+                for m in found:
+                    box.addItem(m.label(), m.id)
+                box.setEditText(_model_of_text(found, text))
+            self.api_status.setText(f"{len(found)} models. Type to search the list.")
+        self._background(lambda: ai.models(self._endpoint()), show, "Loading models…")
+
+    def _reset_api(self):
+        self.api_max_tokens.setValue(0)
+        self.api_temperature.setValue(self.api_temperature.minimum())
+
+    def _temperature(self) -> float:
+        v = self.api_temperature.value()
+        return -1.0 if v < 0 else round(v, 1)
+
+    def _test_api(self):
+        model, temp = _model_of(self.api_model), self._temperature()
+        max_tokens = self.api_max_tokens.value()
+        self._background(lambda: ai.test(self._endpoint(), model, max_tokens, temp if temp >= 0 else None),
+                         self.api_status.setText,
+                         f"Asking {model or 'the endpoint'}…")
 
     # ------------------------------------------------------------ Voices (TTS)
     def _voices_tab(self) -> QWidget:
@@ -265,6 +453,7 @@ class SettingsDialog(QDialog):
         s.theme = self.theme.currentText()
         s.jump_back = self.jump_back.value()
         s.jump_forward = self.jump_forward.value()
+        s.jump_scale = self.jump_scale.isChecked()
         s.speed_step = self.speed_step.currentData()
         s.reader_width = self.reader_width.value()
         if self.follow.currentData() != s.follow_style:
@@ -277,11 +466,19 @@ class SettingsDialog(QDialog):
         s.bridge_pause = float(self.bridge_pause.value())
         self.skip_tab.apply()
         s.ai_provider = self.provider.currentData()
+        s.api_base = self.api_base.text().strip()
+        s.api_model = _model_of(self.api_model)
+        s.api_pass_model = _model_of(self.api_pass_model)
+        s.api_max_tokens = self.api_max_tokens.value()
+        s.api_temperature = self._temperature()
+        if s.ai_provider != "claude" and self.api_key.text().strip():
+            ai.set_key(s.ai_provider, self.api_key.text().strip())
         s.claude_model = self.claude_model.text().strip() or "opus"
         s.book_pass_model = self.book_pass_model.text().strip() or "sonnet"
         s.style = self.style.currentData()
         s.bridge_voice = self.wording.currentData()
         s.keep_percent = self.keep.value()
+        s.abridge_instructions = self.general_instructions.toPlainText().strip()
         if self.tts_ok:
             for role, editor in self.editors.items():
                 voices.set_app_profile(s, role, editor.profile())
