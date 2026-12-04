@@ -35,9 +35,13 @@ DEFAULTS: dict = {
     "chapter_pause": 2.0,
     "trim": True,
     "read_titles": True,
-    "output_mode": "m4b",        # "m4b", "chapters" or "single"
+    "output_mode": "m4b",        # "m4b", "chapters" or "single" (NarrateIt's; exporting chooses its own)
     "bitrate": "128k",
     "engine_options": {},        # other engines' own settings: {engine id: {option: value}}
+    # narrating a book: speak a paragraph at a time (better flow; sentence times are found in the audio
+    # afterwards) or a sentence at a time (exact sentence times)
+    "paragraphs": True,
+    "piece_chars": 1000,         # longest piece spoken at once; longer paragraphs are split between sentences
 }
 DEFAULT_KEY = "_default"
 
@@ -81,6 +85,22 @@ def _load() -> tuple[dict[str, dict], str]:
     if default not in sets:
         default = sorted(sets, key=str.lower)[0]
     return sets, default
+
+
+def load_all() -> tuple[dict[str, dict], str]:
+    """Every named voice {name: values} and the default's name, to edit and then save_all."""
+    return _load()
+
+
+def save_all(sets: dict[str, dict], default_name: str) -> None:
+    """Save the named voices as AbridgeIt's own (NarrateIt's are only read until the first save)."""
+    p = path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data = {n: complete(v) for n, v in sets.items()}
+    data[DEFAULT_KEY] = default_name if default_name in sets else sorted(sets, key=str.lower)[0]
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
 
 
 def default() -> str:

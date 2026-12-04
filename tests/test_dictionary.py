@@ -75,14 +75,15 @@ def test_book_dictionary_respeaks_only_sentences_using_the_word(tmp_path, monkey
     import_paths(root, [make_epub(tmp_path / "book.epub")], "copy")
     book = Book.load(next(root.iterdir()))
     ch = book.chapters()[1]                       # "Chapter 2" heading + 12 identical sentences
-    narration.narrate_chapter(book, ch, "full", Settings())
+    sentences = Settings(narrator_voice={"paragraphs": False})   # a sentence at a time
+    narration.narrate_chapter(book, ch, "full", sentences)
     first = len(spoken)
     pronounce.save(book, "April", "ˈeɪpɹəl")                            # in each of the 12 sentences
     assert "April = /ˈeɪpɹəl/" in pronounce.book_dictionary(book).read_text(encoding="utf-8")
-    narration.narrate_chapter(book, ch, "full", Settings())
+    narration.narrate_chapter(book, ch, "full", sentences)
     again = spoken[first:]
     # the 12 sentences are identical, so they share one clip: spoken once, the heading not at all
     assert len(again) == 1 and "April" in again[0]
     pronounce.save(book, "Zorblax", "ˈzɔɹblæks")                        # in no sentence
-    narration.narrate_chapter(book, ch, "full", Settings())
+    narration.narrate_chapter(book, ch, "full", sentences)
     assert len(spoken) == first + 1

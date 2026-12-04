@@ -37,7 +37,7 @@ def book(tmp_path, monkeypatch):
 
 
 def test_narrate_full_then_abridged(book):
-    s = Settings()
+    s = Settings(narrator_voice={"paragraphs": False})          # a sentence at a time: exact times
     ch = book.chapters()[1]
     assert not book.audio_files and narration.narrated(book, ch) == ""
 
@@ -75,3 +75,56 @@ def test_segments_from_times_skip_unnarrated():
                     Sentence(2, 0, "c", "text", 0, 2.0, 3.0)])
     segs = narration.segments_from_times(al, [[0, 2]])
     assert len(segs) == 1 and segs[0].start == 0.0 and segs[0].end == pytest.approx(3.25)
+
+
+class PausingSpeaker(FakeSpeaker):
+    """Speaks each sentence of a piece (0.1 s a word) with a 0.4 s pause between them, as voices do."""
+    pieces: list[str] = []
+
+    def speak(self, text):
+        import re
+        PausingSpeaker.pieces.append(text)
+        out = []
+        for i, sentence in enumerate(x for x in re.split(r"(?<=[.!?])\s+", text) if x):
+            if i:
+                out.append(np.zeros(int(0.4 * narration.SR), np.float32))
+            out.append(np.full(int(len(sentence.split()) * 0.1 * narration.SR), 0.05, dtype=np.float32))
+        return np.concatenate(out)
+
+
+def test_narrate_a_paragraph_at_a_time(book, monkeypatch):
+    import abridgeit.speech.engines as engines
+    monkeypatch.setattr(engines, "make_speaker", PausingSpeaker)
+    PausingSpeaker.pieces = []
+    s = Settings(narrator_voice={"paragraphs": True, "piece_chars": 1000})
+    ch = book.chapters()[1]
+    al = narration.narrate_chapter(book, ch, "full", s)
+    timed = [x for x in al.sentences if x.start is not None]
+    assert len(timed) == 13
+    assert len(PausingSpeaker.pieces) < 13                          # sentences spoken together
+    assert all(a.end <= b.start for a, b in zip(timed, timed[1:]))
+    for x in timed:                                                 # each sentence found where it was said
+        words = len(x.text.split()) if x.kind != "heading" else None
+        if words:
+            assert x.end - x.start == pytest.approx(words * 0.1, abs=0.05)
+    # an abridged stretch stops before the next sentence, even with them close together
+    book.store.save_version(ch, Version(40, [[0, 3], [7, 8]], [Bridge(3, "Things happen.")], []), "")
+    narration.narrate_chapter(book, ch, "full", s)
+    v = book.store.version(ch, 40)
+    by_id = {x.id: x for x in book.store.alignment(ch).sentences}
+    assert v.segments[1].start <= by_id[7].start and by_id[8].end <= v.segments[1].end < by_id[9].start
+
+
+def test_pieces_join_short_paragraphs_and_split_long_ones():
+    from types import SimpleNamespace as S
+    from abridgeit.pieces import pieces
+    sents = [S(id=0, para=0, kind="heading")] + [S(id=i, para=1 + (i - 1) // 2, kind="text") for i in range(1, 7)]
+    sents += [S(id=i, para=9, kind="text") for i in range(7, 15)]          # one long paragraph
+    sizes = {s.id: 60 for s in sents}
+    got = [[s.id for s in g] for g in pieces(sents, sizes, cap=300)]
+    assert got[0] == [0]                                            # the heading on its own
+    assert got[1] == [1, 2, 3, 4]                                   # short paragraphs joined, up to the cap
+    assert got[-2:] == [[7, 8, 9, 10], [11, 12, 13, 14]]            # 480 characters: two even pieces
+    # nothing crosses a cut
+    cut = [s for s in sents if s.id != 3]
+    assert all(not ({2, 4} <= {s.id for s in g}) for g in pieces(cut, sizes, cap=300))

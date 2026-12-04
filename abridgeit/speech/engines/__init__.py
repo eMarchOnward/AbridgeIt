@@ -71,3 +71,17 @@ def phonemize(settings: TtsSettings, text: str) -> str:
     """The phonemes the engine would speak for text (handy for writing dictionary entries)."""
     from ..text import clean_text
     return make_speaker(settings).phonemes(clean_text(text))
+
+
+def missing_files(settings: TtsSettings) -> list[str]:
+    """Model and dictionary files (and API keys) speaking with these settings needs that aren't there."""
+    from pathlib import Path
+    from .. import credentials
+    info = engine_info(settings.engine)
+    need = list(settings.dictionaries)
+    if info.needs_model_files:
+        need += [settings.model_path, settings.voices_path]
+    missing = [p for p in need if not p or not Path(p).is_file()]
+    if info.account and not credentials.get(info.account):
+        missing.append(f"{credentials.ACCOUNTS[info.account][0]} (add it in Settings)")
+    return missing

@@ -55,3 +55,15 @@ def test_the_voice_gets_prepared_text_and_old_clips_still_play(monkeypatch):
     assert old != new
     same = "Cats purr."                     # nothing to prepare: the clip keeps its name
     assert bridge_audio._clip_name(30, 0, "k", same) == bridge_audio._clip_name(30, 0, "k", same, prepared=False)
+
+
+def test_saving_named_voices_makes_them_abridgeits_own(monkeypatch, tmp_path):
+    _appdata(monkeypatch, tmp_path)
+    sets, default = voice_sets.load_all()
+    assert default == "Default" and sets["Default"]["paragraphs"] is True       # narrate a paragraph at a time
+    sets["Slow"] = {**sets["Default"], "speed": 0.9, "paragraphs": False}
+    voice_sets.save_all(sets, "Slow")
+    assert voice_sets.names() == ["Slow", "Default"]
+    assert voice_sets.get("Slow")["paragraphs"] is False
+    p = voices.with_named_voice({"conversion": "Slow"})
+    assert (p["speed"], p["paragraphs"], p["piece_chars"]) == (0.9, False, 1000)

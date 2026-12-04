@@ -6,8 +6,9 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-                               QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+                               QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QSlider, QSpinBox, QVBoxLayout,
+                               QWidget)
 
 from .. import bridge_audio, voices
 from .common import button
@@ -82,21 +83,21 @@ class VoiceEditor(QWidget):
 
         # where the voice comes from: one of the named voices, or set here
         self.source = QComboBox()
-        self.source.addItem("Set here", "")
-        try:
-            names = voices.named_voices().names()
-        except Exception:
-            names = []
-        for name in names:
-            self.source.addItem(f"Named voice: {name}", name)
         self.source.setToolTip("Use one of the named voices: every option and engine (Kokoro, Edge, Google), "
                                "kept in step when it's changed.\nOr set the voice here.")
         self._source = ""
+        self._fill_sources("")
         self.source.currentIndexChanged.connect(self._source_changed)
+        named_btn = button("Named voices…", tip="Make, change and try named voices")
+        named_btn.clicked.connect(self._open_named)
+        self.source_row = QHBoxLayout()
+        self.source_row.addWidget(self.source, 1)
+        self.source_row.addWidget(named_btn)
         self.conversion_note = note("")
         self.conversion_row = QHBoxLayout()
         self.conversion_row.addWidget(self.conversion_note, 1)
-        self.source.setEnabled(bool(names))
+        from .voices_window import signals
+        signals.changed.connect(self._named_changed)
 
         self.engine = _combo(ENGINES, profile.get("engine", "onnx"))
         self.engine.currentIndexChanged.connect(self._engine_changed)
@@ -118,6 +119,23 @@ class VoiceEditor(QWidget):
         self.clause_pause = _dspin(0, 2, 0.1, 0.05, " s")
         self.paragraph_pause = _dspin(0, 3, 0.6, 0.1, " s", 1)
         self.phonemizer = _combo({"misaki": "Misaki (best for English)", "espeak": "espeak-ng"}, "misaki")
+        self.paragraphs = QCheckBox("Speak a paragraph at a time")
+        self.paragraphs.setToolTip(
+            "On: each paragraph is spoken in one go, so the voice carries its tone and rhythm from sentence to\n"
+            "sentence. The reader's sentence times are found in the audio afterwards: close, though not exact.\n"
+            "Off: each sentence is spoken on its own, so every sentence's time is exact.")
+        self.piece_chars = QSpinBox()
+        self.piece_chars.setRange(200, 4000)
+        self.piece_chars.setSingleStep(100)
+        self.piece_chars.setSuffix(" characters")
+        self.piece_chars.setToolTip("Longest piece spoken at once: a longer paragraph is split between sentences "
+                                    "into even pieces")
+        self.paragraphs.toggled.connect(self.piece_chars.setEnabled)
+        self.narrating_row = QHBoxLayout()
+        self.narrating_row.addWidget(self.paragraphs)
+        self.narrating_row.addWidget(QLabel("  Longest piece"))
+        self.narrating_row.addWidget(self.piece_chars)
+        self.narrating_row.addStretch(1)
         self.dicts = QListWidget()
         self.dicts.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.dicts.setMaximumHeight(64)
@@ -133,7 +151,7 @@ class VoiceEditor(QWidget):
         dict_row.addLayout(dict_btns)
 
         self.form = form = QFormLayout()
-        form.addRow("Voice from", self.source)
+        form.addRow("Voice from", self.source_row)
         form.addRow("", self.conversion_row)
         form.addRow("Engine", self.engine)
         form.addRow("Voice", self.voice)
@@ -144,6 +162,7 @@ class VoiceEditor(QWidget):
         form.addRow("Pause after a comma", self.clause_pause)
         form.addRow("Pause between paragraphs", self.paragraph_pause)
         form.addRow("Pronunciation", self.phonemizer)
+        form.addRow("Narrating", self.narrating_row)
         form.addRow("Dictionaries", dict_row)
 
         self.sample = QPlainTextEdit(SAMPLES.get(role, SAMPLES["bridge"]))
@@ -165,21 +184,47 @@ class VoiceEditor(QWidget):
         for box in (self.source, self.engine, self.voice, self.blend, self.phonemizer):
             box.currentIndexChanged.connect(self.edited)
         self.edge_voice.editTextChanged.connect(self.edited)
-        for w in (self.blend_amount, self.speed, self.sentence_pause, self.clause_pause, self.paragraph_pause):
+        for w in (self.blend_amount, self.speed, self.sentence_pause, self.clause_pause, self.paragraph_pause,
+                  self.piece_chars):
             w.valueChanged.connect(self.edited)
+        self.paragraphs.toggled.connect(self.edited)
         self.dicts.model().rowsInserted.connect(self.edited)
         self.dicts.model().rowsRemoved.connect(self.edited)
 
     # ------------------------------------------------------------ values
-    def set_profile(self, p: dict):
+    def _fill_sources(self, select: str):
+        """'Set here' and the named voices, select chosen (kept, marked "not found", if it's gone)."""
         self.source.blockSignals(True)
-        i = self.source.findData(p.get("conversion") or "")
-        if p.get("conversion") and i < 0:            # a named voice that's gone
-            self.source.addItem(f"Named voice: {p['conversion']} (not found)", p["conversion"])
+        self.source.clear()
+        self.source.addItem("Set here", "")
+        try:
+            names = voices.named_voices().names()
+        except Exception:
+            names = []
+        for name in names:
+            self.source.addItem(f"Named voice: {name}", name)
+        i = self.source.findData(select or "")
+        if select and i < 0:
+            self.source.addItem(f"Named voice: {select} (not found)", select)
             i = self.source.count() - 1
         self.source.setCurrentIndex(max(0, i))
         self._source = self.source.currentData() or ""
         self.source.blockSignals(False)
+
+    def _named_changed(self):
+        """The named voices changed (Named voices window): refresh the list and the description."""
+        current = self.source.currentData() or ""
+        self._fill_sources(current)
+        if (self.source.currentData() or "") != current:
+            self.edited.emit()
+        self._engine_changed()
+
+    def _open_named(self):
+        from .voices_window import open_window
+        open_window(self.settings, self.source.currentData() or "")
+
+    def set_profile(self, p: dict):
+        self._fill_sources(p.get("conversion") or "")
         self.engine.setCurrentIndex(max(0, self.engine.findData(p.get("engine", "onnx"))))
         for box, value in ((self.voice, p.get("voice")), (self.blend, p.get("blend_voice", "")),
                            (self.phonemizer, p.get("phonemizer", "misaki"))):
@@ -193,6 +238,9 @@ class VoiceEditor(QWidget):
         self.sentence_pause.setValue(float(p.get("sentence_pause", 0.25)))
         self.clause_pause.setValue(float(p.get("clause_pause", 0.1)))
         self.paragraph_pause.setValue(float(p.get("paragraph_pause", 0.6)))
+        self.paragraphs.setChecked(bool(p.get("paragraphs", True)))
+        self.piece_chars.setValue(int(p.get("piece_chars") or 1000))
+        self.piece_chars.setEnabled(self.paragraphs.isChecked())
         self.dicts.clear()
         self.dicts.addItems([d for d in p.get("dictionaries") or [] if d])
         self._engine_changed()
@@ -206,6 +254,7 @@ class VoiceEditor(QWidget):
                 "speed": self.speed.value(), "sentence_pause": self.sentence_pause.value(),
                 "clause_pause": self.clause_pause.value(), "paragraph_pause": self.paragraph_pause.value(),
                 "phonemizer": self.phonemizer.currentData(),
+                "paragraphs": self.paragraphs.isChecked(), "piece_chars": self.piece_chars.value(),
                 "dictionaries": [self.dicts.item(i).text() for i in range(self.dicts.count())]}
 
     def _engine_changed(self, *_):
@@ -222,6 +271,7 @@ class VoiceEditor(QWidget):
         for w in (self.sentence_pause, self.clause_pause, self.phonemizer):
             self.form.setRowVisible(w, own and engine == "onnx")
         self.form.setRowVisible(self.paragraph_pause, own and self.role == "narrator")
+        self.form.setRowVisible(self.narrating_row, own and self.role == "narrator")
         self.form.setRowVisible(self.conversion_row, bool(conv))
         if conv:
             self.conversion_note.setText(voices.describe({"conversion": conv}) + ". Changes made to it are used here too.")

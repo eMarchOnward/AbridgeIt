@@ -18,12 +18,15 @@ import json
 
 ROLES = {"bridge": "Bridges", "narrator": "Narrator"}     # in the order the Voices tabs show them
 PROFILE_FIELDS = ("conversion", "engine", "voice", "blend_voice", "blend_amount", "edge_voice", "speed",
-                  "sentence_pause", "clause_pause", "paragraph_pause", "phonemizer", "dictionaries")
+                  "sentence_pause", "clause_pause", "paragraph_pause", "phonemizer", "dictionaries",
+                  "paragraphs", "piece_chars")
 FROM_CONVERSION = ("engine", "voice", "blend_voice", "blend_amount", "edge_voice", "speed",
-                   "sentence_pause", "clause_pause", "paragraph_pause", "phonemizer")
+                   "sentence_pause", "clause_pause", "paragraph_pause", "phonemizer", "paragraphs", "piece_chars")
 DEFAULT_NARRATOR = {"engine": "onnx", "voice": "am_michael", "blend_voice": "", "blend_amount": 0,
                     "edge_voice": "en-US-AndrewMultilingualNeural", "speed": 1.0, "sentence_pause": 0.25,
-                    "clause_pause": 0.1, "paragraph_pause": 0.6, "phonemizer": "misaki", "dictionaries": []}
+                    "clause_pause": 0.1, "paragraph_pause": 0.6, "phonemizer": "misaki", "dictionaries": [],
+                    # narrating: a paragraph at a time, in pieces of at most piece_chars (narration.py)
+                    "paragraphs": True, "piece_chars": 1000}
 
 
 def named_voices():
