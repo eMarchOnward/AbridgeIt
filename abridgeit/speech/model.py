@@ -1,8 +1,7 @@
-"""What every source produces and every engine and renderer works on."""
+"""Shared bits: the sample rate, the work folder, Stopped, and file names."""
 
 import re
 import tempfile
-from dataclasses import dataclass, field
 from pathlib import Path
 
 SAMPLE_RATE = 24000
@@ -11,22 +10,6 @@ WORK_ROOT = Path(tempfile.gettempdir()) / "abridgeit-speech-work"
 
 class Stopped(Exception):
     """Raised when the user stops a conversion."""
-
-
-@dataclass
-class Chapter:
-    title: str
-    paragraphs: list[str] = field(default_factory=list)
-
-
-@dataclass
-class Book:
-    name: str           # used for output file names
-    title: str
-    author: str
-    chapters: list[Chapter]
-    cover: Path | None = None
-    track: tuple[int, int] | None = None  # (n, total) of a single file within its folder
 
 
 def safe_filename(name: str, max_len: int = 120) -> str:

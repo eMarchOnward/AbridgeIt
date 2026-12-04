@@ -152,7 +152,9 @@ Each phase leaves the app working and the tests passing.
 - Books already in AbridgeIt (`same_book`) are skipped. Finished audiobooks are left where they are.
 - Done differently: the EPUB a NarrateIt book came from isn't linked (AbridgeIt reads an EPUB in preference to text, which would lose NarrateIt's edits); the report names it. NarrateIt's app settings come too (outputs and dictionaries folders, default dictionaries, named voices as AbridgeIt's own voices.json), where AbridgeIt has none.
 
-**9. Cut over.**
+**9. Cut over.** Done in AbridgeIt: no `epub2tts_kokoro` or `narrateit` imports, and NarrateIt's book pipeline
+(render_book, its text loader, Prepare's file rewriting) is removed from `abridgeit/speech`. Narrating a chapter and
+saving a sample with every file access to the NarrateIt folder blocked: none attempted. What's left is yours:
 - `grep` finds no `epub2tts_kokoro` or `narrateit` imports.
 - Rename the NarrateIt folder for a few days and use AbridgeIt only.
 - Then delete it, keeping its git repo archived if you want the history.

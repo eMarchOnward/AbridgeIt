@@ -258,6 +258,16 @@ It's saved by default in the folder that holds the library (not inside the libra
 
 Five tabs: **General** (library folder, how dropped files are handled, theme), **Playback** (jumps, and whether they scale with playback speed; speed step, text width, how the spoken sentence is marked, spoken bridges or a pause), **AI** (the AI used: Claude Code on your subscription, or your own API key with OpenRouter or another OpenAI-compatible endpoint; models for chapter plans and the book pass; abridgment style; bridge wording; default share; instructions for every book), **Skip silences** (see above) and **Voices** (the **Narrator**, who reads books without an audiobook, and **Bridges**).
 
+## Coming from NarrateIt
+
+AbridgeIt now does everything NarrateIt did, and doesn't need its program folder: nothing imports or reads it (checked by narrating with every access to that folder blocked).
+
+1. **Import NarrateIt library…** in the library header brings its books, named voices and settings over. Until then, AbridgeIt reads NarrateIt's named voices and dictionaries folder from `%APPDATA%\NarrateIt`, which is settings, not the program, so keep that folder at least until you've imported. A Google key NarrateIt kept in Credential Manager is used and copied under AbridgeIt's name the first time it's needed.
+2. Rename the NarrateIt folder for a few days and use AbridgeIt only.
+3. Then delete it, keeping its git repository archived if you want the history.
+
+What's different: narrating speaks a paragraph at a time by default (turn it off on a voice for exact sentence timing); Prepare for TTS keeps its choices as the book's spoken forms instead of changing chapter files; NarrateIt's command line is gone (narrate from the book page, which queues it).
+
 ## Code
 
 | File | Contents |
