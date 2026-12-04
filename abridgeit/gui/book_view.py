@@ -401,6 +401,7 @@ class BookSettingsDialog(QDialog):
                               + f"The app's voice: {app_voice}."))
             pl.addWidget(own)
             editor = VoiceEditor(settings, role, voices.profile(self.book, settings, role))
+            editor.where = lambda own=own: self.book.folder if own.isChecked() else "app"
             # changing anything makes it this book's own voice; unticking goes back to the app's
             editor.edited.connect(lambda own=own: own.setChecked(True))
             own.toggled.connect(lambda on, e=editor, own=own, role=role: on or self._app_voice(e, own, role))

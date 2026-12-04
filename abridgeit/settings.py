@@ -88,6 +88,8 @@ class Settings:
     summary_geometry: str = ""      # the summary window's
     player_geometry: str = ""       # the player window's size and place (Qt geometry, base64)
     voices_geometry: str = ""       # the Named voices window's
+    dictionaries_geometry: str = "" # the Dictionaries window's
+    dictionaries_folder: str = "" # pronunciation dictionaries (.txt) live here ("" = NarrateIt's, until chosen)
     try_text: str = "How shall we know the past, and how date it?"   # Named voices → Try it
     sample_format: str = "wav"      # Named voices → Save sample
     samples_folder: str = ""        # where samples were last saved

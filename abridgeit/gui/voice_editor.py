@@ -138,14 +138,26 @@ class VoiceEditor(QWidget):
         self.narrating_row.addStretch(1)
         self.dicts = QListWidget()
         self.dicts.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.dicts.setMaximumHeight(64)
-        add, remove = button("Add…"), button("Remove")
+        self.dicts.setMaximumHeight(96)
+        self.dicts.setToolTip("In order of priority: where a word is in more than one, the one nearest the top wins")
+        self.dicts.itemDoubleClicked.connect(lambda it: self._open_dictionaries(it.text()))
+        choose = button("Choose…", tip="Tick the dictionaries in the dictionaries folder to use, and put them in order")
+        choose.clicked.connect(self._choose_dicts)
+        add = button("Add…", tip="Add a dictionary from any folder")
         add.clicked.connect(self._add_dict)
+        remove = button("Remove")
         remove.clicked.connect(lambda: [self.dicts.takeItem(self.dicts.row(i)) for i in self.dicts.selectedItems()])
+        manage = button("Dictionaries…", tip="Make and edit dictionaries: try words, respell them, add entries")
+        manage.clicked.connect(lambda: self._open_dictionaries(
+            self.dicts.currentItem().text() if self.dicts.currentItem() else ""))
         dict_btns = QVBoxLayout()
-        dict_btns.addWidget(add)
-        dict_btns.addWidget(remove)
+        for b in (choose, add, remove, manage):
+            dict_btns.addWidget(b)
         dict_btns.addStretch(1)
+        # where this voice is kept, for changes the Dictionaries window makes: "app" or a book's folder
+        self.where = lambda: "app"
+        from .dictionaries_window import signals as dict_signals
+        dict_signals.lists_changed.connect(self._lists_changed)
         dict_row = QHBoxLayout()
         dict_row.addWidget(self.dicts, 1)
         dict_row.addLayout(dict_btns)
@@ -283,8 +295,43 @@ class VoiceEditor(QWidget):
         self._source = new
         self._engine_changed()
 
+    def _dict_list(self) -> list[str]:
+        return [self.dicts.item(i).text() for i in range(self.dicts.count())]
+
+    def _set_dict_list(self, dictionaries: list[str]):
+        self.dicts.clear()
+        self.dicts.addItems([d for d in dictionaries if d])
+
+    def _choose_dicts(self):
+        from .. import dictionary_files
+        from .dictpicker import DictionaryPickerDialog
+        dialog = DictionaryPickerDialog(self, dictionary_files.files(self.settings), self._dict_list())
+        dialog.setWindowTitle("Pronunciation dictionaries")
+        if dialog.exec():
+            self._set_dict_list(dialog.chosen())
+
+    def _open_dictionaries(self, path: str = ""):
+        from .dictionaries_window import open_window
+        open_window(self.settings, path)
+
+    def _lists_changed(self, change):
+        """The Dictionaries window changed dictionary lists: make the same change here (quietly: it's saved
+        already, so it doesn't make a book's voice its own)."""
+        try:
+            old = self._dict_list()
+        except RuntimeError:            # this editor's widgets are gone
+            return
+        new = change(self.where(), self.role, old)
+        if new != old:
+            self.blockSignals(True)
+            try:
+                self._set_dict_list(new)
+            finally:
+                self.blockSignals(False)
+
     def _add_dict(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Pronunciation dictionaries", "", "Text (*.txt);;All files (*)")
+        from .. import dictionary_files
+        files, _ = QFileDialog.getOpenFileNames(self, "Pronunciation dictionaries", dictionary_files.folder(self.settings), "Text (*.txt);;All files (*)")
         for f in files:
             if not self.dicts.findItems(f, Qt.MatchExactly):
                 self.dicts.addItem(f)

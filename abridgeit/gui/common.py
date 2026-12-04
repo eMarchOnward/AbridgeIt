@@ -75,6 +75,58 @@ def show_in_explorer(path: Path) -> None:
         open_path(path)
 
 
+def main_window():
+    """The library window (None before it's made, or in tests)."""
+    from PySide6.QtWidgets import QApplication
+    return next((w for w in QApplication.topLevelWidgets() if type(w).__name__ == "MainWindow"), None)
+
+
+def app_settings(fallback):
+    """The Settings the library window holds and saves: a tool window that changes settings changes these, so
+    a later save from the library window doesn't put the old values back."""
+    return getattr(main_window(), "settings", None) or fallback
+
+
+def open_books() -> list:
+    """The Book objects open in the library window and the player (they save themselves now and then)."""
+    w = main_window()
+    found = [getattr(getattr(w, "book_view", None), "book", None),
+             getattr(getattr(getattr(w, "player", None), "view", None), "book", None)]
+    return [b for b in found if b is not None]
+
+
+def edit_books(books, change) -> list:
+    """change(book) changes a book and says whether it did. The changed books are saved, and the same change is
+    made to their copies open in the library window and the player, which would otherwise save the old values."""
+    changed = []
+    live = open_books()
+    for b in books:
+        if change(b):
+            b.save_meta()
+            changed.append(b)
+            for o in live:
+                if o is not b and o.folder == b.folder:
+                    change(o)
+    return changed
+
+
+def show_tool_window(window) -> None:
+    """Show (or bring up) a tool window. Opened from a settings dialog, it's modal too: a dialog that's
+    waiting for an answer takes the keyboard and mouse from every window that isn't."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    modal = QApplication.activeModalWidget()
+    want = Qt.ApplicationModal if modal is not None and modal is not window else Qt.NonModal
+    if window.windowModality() != want:
+        window.hide()
+        window.setWindowModality(want)
+    if window.isMinimized():
+        window.showNormal()
+    window.show()
+    window.raise_()
+    window.activateWindow()
+
+
 def restyle(widget) -> None:
     """Re-apply the stylesheet after a dynamic property change."""
     widget.style().unpolish(widget)

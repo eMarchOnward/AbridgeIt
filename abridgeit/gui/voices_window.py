@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
 
 from .. import bridge_audio, voice_sets, voices
 from . import theme as th
-from .common import WindowMemory, button, icon
+from .common import WindowMemory, app_settings, button, edit_books, icon, show_tool_window
 
 LANGUAGE_NAMES = {
     "a": ("en-us", "American English"),
@@ -51,13 +51,9 @@ def open_window(settings, name: str = "", parent=None) -> "VoicesWindow":
     """Show the Named voices window (one for the app), on the named voice if one is given."""
     global _window
     if _window is None:
-        _window = VoicesWindow(settings)
+        _window = VoicesWindow(app_settings(settings))
     _window.show_voice(name)
-    if _window.isMinimized():
-        _window.showNormal()
-    _window.show()
-    _window.raise_()
-    _window.activateWindow()
+    show_tool_window(_window)
     return _window
 
 
@@ -710,14 +706,14 @@ class VoicesWindow(QWidget):
             if p.get("conversion") == old:
                 voices.set_app_profile(self.settings, role, {**p, "conversion": new})
                 self.settings.save()
-        for book in self._books():
+        def change(book):
             changed = False
             for role, p in (book.voices or {}).items():
                 if (p or {}).get("conversion") == old:
                     p["conversion"] = new
                     changed = True
-            if changed:
-                book.save_meta()
+            return changed
+        edit_books(self._books(), change)
 
     def _delete(self):
         name = self._current
@@ -737,14 +733,14 @@ class VoicesWindow(QWidget):
             if p.get("conversion") == name:
                 voices.set_app_profile(self.settings, role, {**p, "conversion": ""})
                 self.settings.save()
-        for book in self._books():
+        def change(book):
             changed = False
-            for role, p in (book.voices or {}).items():
+            for role, p in list((book.voices or {}).items()):
                 if (p or {}).get("conversion") == name:
                     book.voices[role] = {**voices.with_named_voice(p), "conversion": ""}
                     changed = True
-            if changed:
-                book.save_meta()
+            return changed
+        edit_books(self._books(), change)
         del self.sets[name]
         if self.default == name:
             self.default = sorted(self.sets, key=str.lower)[0]
