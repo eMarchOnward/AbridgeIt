@@ -1,7 +1,7 @@
-"""Editing one voice profile (voices.py): engine, voice and blend, speed, pauses, pronunciation, preview."""
+"""Editing one voice profile (voices.py): one of NarrateIt's conversion settings, or engine, voice and blend,
+speed, pauses and pronunciation set here; dictionaries; preview."""
 from __future__ import annotations
 
-import json
 import tempfile
 from pathlib import Path
 
@@ -66,7 +66,8 @@ class _Preview(QObject):
 
 
 class VoiceEditor(QWidget):
-    """One voice. profile() returns what's set; set_profile() fills the controls."""
+    """One voice. profile() returns what's set; set_profile() fills the controls; edited: any change."""
+    edited = Signal()
 
     def __init__(self, settings, role: str, profile: dict, parent=None):
         super().__init__(parent)
@@ -79,6 +80,28 @@ class VoiceEditor(QWidget):
             names = [profile.get("voice", "af_heart")]
         labels = {v: bridge_audio.voice_label(v) for v in names}
 
+        # where the voice comes from: one of NarrateIt's named conversion settings, or set here
+        self.api = voices.narrateit()
+        self.source = QComboBox()
+        self.source.addItem("Set here", "")
+        try:
+            names = self.api.conversion_names() if self.api else []
+        except Exception:
+            names = []
+        for name in names:
+            self.source.addItem(f"NarrateIt: {name}", name)
+        self.source.setToolTip("Use one of NarrateIt's conversion settings: every option and engine NarrateIt has, "
+                               "kept in step when you change it there.\nOr set the voice here.")
+        self._source = ""
+        self.source.currentIndexChanged.connect(self._source_changed)
+        self.conversion_note = note("")
+        open_btn = button("Open NarrateIt", tip="Change NarrateIt's conversion settings there")
+        open_btn.clicked.connect(self._open_narrateit)
+        self.conversion_row = QHBoxLayout()
+        self.conversion_row.addWidget(self.conversion_note, 1)
+        self.conversion_row.addWidget(open_btn)
+        self.source.setEnabled(bool(names))
+
         self.engine = _combo(ENGINES, profile.get("engine", "onnx"))
         self.engine.currentIndexChanged.connect(self._engine_changed)
         self.voice = _combo(labels, profile.get("voice"))
@@ -88,7 +111,7 @@ class VoiceEditor(QWidget):
         self.blend_label = QLabel()
         self.blend_label.setMinimumWidth(40)
         self.blend_amount.valueChanged.connect(lambda v: self.blend_label.setText(f"{v}%"))
-        blend_row = QHBoxLayout()
+        self.blend_row = blend_row = QHBoxLayout()
         blend_row.addWidget(self.blend, 1)
         blend_row.addWidget(self.blend_amount, 1)
         blend_row.addWidget(self.blend_label)
@@ -114,6 +137,8 @@ class VoiceEditor(QWidget):
         dict_row.addLayout(dict_btns)
 
         self.form = form = QFormLayout()
+        form.addRow("Voice from", self.source)
+        form.addRow("", self.conversion_row)
         form.addRow("Engine", self.engine)
         form.addRow("Voice", self.voice)
         form.addRow("Blend with", blend_row)
@@ -129,14 +154,9 @@ class VoiceEditor(QWidget):
         self.sample.setMaximumHeight(54)
         self.preview_btn = button("▶  Preview", accent=True)
         self.preview_btn.clicked.connect(self._preview)
-        copy = button("Copy from epub2tts-kokoro",
-                      tip="Use the voice, blend, speed, pauses and dictionaries set in epub2tts-kokoro")
-        copy.clicked.connect(self._copy_epub2tts)
-        copy.setEnabled(bridge_audio.epub2tts_settings_file() is not None)
         self.status = note("")
         row = QHBoxLayout()
         row.addWidget(self.preview_btn)
-        row.addWidget(copy)
         row.addStretch(1)
 
         layout = QVBoxLayout(self)
@@ -146,9 +166,24 @@ class VoiceEditor(QWidget):
         layout.addLayout(row)
         layout.addWidget(self.status)
         self.set_profile(profile)
+        for box in (self.source, self.engine, self.voice, self.blend, self.phonemizer):
+            box.currentIndexChanged.connect(self.edited)
+        self.edge_voice.editTextChanged.connect(self.edited)
+        for w in (self.blend_amount, self.speed, self.sentence_pause, self.clause_pause, self.paragraph_pause):
+            w.valueChanged.connect(self.edited)
+        self.dicts.model().rowsInserted.connect(self.edited)
+        self.dicts.model().rowsRemoved.connect(self.edited)
 
     # ------------------------------------------------------------ values
     def set_profile(self, p: dict):
+        self.source.blockSignals(True)
+        i = self.source.findData(p.get("conversion") or "")
+        if p.get("conversion") and i < 0:            # a set NarrateIt no longer has
+            self.source.addItem(f"NarrateIt: {p['conversion']} (not found)", p["conversion"])
+            i = self.source.count() - 1
+        self.source.setCurrentIndex(max(0, i))
+        self._source = self.source.currentData() or ""
+        self.source.blockSignals(False)
         self.engine.setCurrentIndex(max(0, self.engine.findData(p.get("engine", "onnx"))))
         for box, value in ((self.voice, p.get("voice")), (self.blend, p.get("blend_voice", "")),
                            (self.phonemizer, p.get("phonemizer", "misaki"))):
@@ -168,7 +203,8 @@ class VoiceEditor(QWidget):
 
     def profile(self) -> dict:
         blend = self.blend.currentData() or ""
-        return {"engine": self.engine.currentData(), "voice": self.voice.currentData(), "blend_voice": blend,
+        return {"conversion": self.source.currentData() or "",
+                "engine": self.engine.currentData(), "voice": self.voice.currentData(), "blend_voice": blend,
                 "blend_amount": self.blend_amount.value() if blend else 0,
                 "edge_voice": self.edge_voice.currentText().strip() or voices.DEFAULT_NARRATOR["edge_voice"],
                 "speed": self.speed.value(), "sentence_pause": self.sentence_pause.value(),
@@ -181,33 +217,38 @@ class VoiceEditor(QWidget):
         kokoro = engine in ("onnx", "torch")
         for w in (self.voice, self.blend, self.blend_amount, self.blend_label):
             w.setEnabled(kokoro)
-        self.form.setRowVisible(self.edge_voice, engine == "edge")
+        # a NarrateIt conversion: its own settings stand in for all of the voice's rows
+        conv = self.source.currentData() or ""
+        own = not conv
+        for w in (self.engine, self.voice, self.blend_row, self.speed):
+            self.form.setRowVisible(w, own)
+        self.form.setRowVisible(self.edge_voice, own and engine == "edge")
         for w in (self.sentence_pause, self.clause_pause, self.phonemizer):
-            self.form.setRowVisible(w, engine == "onnx")
-        self.form.setRowVisible(self.paragraph_pause, self.role == "narrator")
+            self.form.setRowVisible(w, own and engine == "onnx")
+        self.form.setRowVisible(self.paragraph_pause, own and self.role == "narrator")
+        self.form.setRowVisible(self.conversion_row, bool(conv))
+        if conv:
+            self.conversion_note.setText(voices.describe({"conversion": conv})
+                                         + ". Changes made to it in NarrateIt are used here too.")
+
+    def _source_changed(self, *_):
+        new = self.source.currentData() or ""
+        if not new and self._source:                 # set here, starting from the conversion it was
+            self.set_profile({**voices.from_narrateit({**self.profile(), "conversion": self._source}), "conversion": ""})
+        self._source = new
+        self._engine_changed()
+
+    def _open_narrateit(self):
+        try:
+            self.api.launch()
+        except Exception as exc:
+            self.status.setText(f"Couldn't open NarrateIt: {exc}")
 
     def _add_dict(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Pronunciation dictionaries", "", "Text (*.txt);;All files (*)")
         for f in files:
             if not self.dicts.findItems(f, Qt.MatchExactly):
                 self.dicts.addItem(f)
-
-    def _copy_epub2tts(self):
-        f = bridge_audio.epub2tts_settings_file()
-        try:
-            d = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError, AttributeError) as exc:
-            self.status.setText(f"Couldn't read epub2tts-kokoro's settings: {exc}")
-            return
-        amount = d.get("blend_amount", 0)
-        self.set_profile({**self.profile(), "engine": d.get("engine", "onnx"), "voice": d.get("voice"),
-                          "blend_voice": d.get("blend_voice", ""),
-                          "blend_amount": int(round(amount * 100 if amount <= 1 else amount)),
-                          "edge_voice": d.get("edge_voice", ""), "speed": d.get("speed", 1.0),
-                          "sentence_pause": d.get("sentence_pause", 0.25), "clause_pause": d.get("clause_pause", 0.1),
-                          "paragraph_pause": d.get("paragraph_pause", 0.6), "phonemizer": d.get("phonemizer", "misaki"),
-                          "dictionaries": d.get("dictionaries", [])})
-        self.status.setText(f"Copied from {f.name}. Press Preview to hear it.")
 
     # ------------------------------------------------------------ preview
     def _preview(self):

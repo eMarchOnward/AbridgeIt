@@ -18,6 +18,7 @@ import functools
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -58,21 +59,15 @@ def unavailable() -> str:
     """Why spoken bridges can't be made ("" if they can)."""
     if not _tts_package():
         return ("Text-to-speech isn't installed. Run: uv sync --extra align --extra tts "
-                "(it uses ../epub2tts-kokoro).")
+                "(it uses ../NarrateIt).")
     return ""
 
 
 def models_dir() -> Path | None:
-    """The epub2tts-kokoro models folder, if that package is installed from its checkout."""
+    """The epub2tts-kokoro models folder (in the NarrateIt checkout), if that package is installed from it."""
     package = _tts_package()
     d = package.parents[1] / "models" if package else None
     return d if d and d.is_dir() else None
-
-
-def epub2tts_settings_file() -> Path | None:
-    d = models_dir()
-    f = d.parent / "epub2tts_gui_settings.json" if d else None
-    return f if f and f.is_file() else None
 
 
 def voice_label(name: str) -> str:
@@ -103,8 +98,18 @@ def speak(settings, text: str, profile: dict | None = None) -> np.ndarray:
     from epub2tts_kokoro.engines import make_speaker
     from . import voices
     p = profile or voices.app_profile(settings, "bridge")
-    audio = make_speaker(voices.tts_settings(p, settings)).speak(_plain(text))
+    audio = make_speaker(voices.tts_settings(p, settings)).speak(speakable(_plain(text)))
     return np.asarray(audio, dtype=np.float32)
+
+
+def speakable(text: str) -> str:
+    """Text as NarrateIt says it aloud (symbols, abbreviations, Roman numerals, units in words). The
+    written text stays as it is; only the voice gets this."""
+    try:
+        from narrateit.api import speakable as prepare
+    except ImportError:                  # a NarrateIt from before its api
+        return text
+    return prepare(text)
 
 
 def _plain(text: str) -> str:
@@ -191,13 +196,16 @@ def clips(book: Book, ch: Chapter, keep: int) -> list[Clip] | None:
     # A version re-made at the same % has new bridge text: its old clips must not play.
     key = m.get("key", "")
     for c, b in zip(out, v.bridges):
-        if c.path.name != _clip_name(keep, c.index, key, b.text) or c.after != b.after:
+        # clips spoken before NarrateIt prepared the text still play, until the bridges are made again
+        if c.path.name not in (_clip_name(keep, c.index, key, b.text), _clip_name(keep, c.index, key, b.text, False))                 or c.after != b.after:
             return None
     return out
 
 
-def _clip_name(keep: int, index: int, key: str, text: str) -> str:
-    h = hashlib.sha1(f"{key}|{_plain(text)}".encode()).hexdigest()[:10]
+def _clip_name(keep: int, index: int, key: str, text: str, prepared: bool = True) -> str:
+    """Named after what the voice says, so a clip is made again only when that changes."""
+    said = speakable(_plain(text)) if prepared else _plain(text)
+    h = hashlib.sha1(f"{key}|{said}".encode()).hexdigest()[:10]
     return f"keep{keep}_b{index:02d}_{h}.wav"
 
 

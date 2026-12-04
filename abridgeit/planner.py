@@ -270,7 +270,7 @@ BRIDGES
   first heading. It may have one extra sentence per section.
 - {voice}
 - Present tense. Don't evaluate or praise; just say what was skipped.
-{genre_bridges}
+{listening}{genre_bridges}
 
 Reply with JSON only:
 {{"keep": [[first_id, last_id], ...], "bridges": [{{"after": sentence_id, "text": "..."}}]}}
@@ -302,6 +302,13 @@ def _parse(reply: str, sents: list[Sent]) -> tuple[set[int], list[dict]]:
     return ids, bridges
 
 
+def listening_rule(what: str) -> str:
+    """The rule for text a text-to-speech voice will read aloud (what: "Bridges", "Your explanations", ...)."""
+    """Symbols and abbreviations are left to NarrateIt, which says them in words (bridge_audio.speakable)."""
+    return (f"- {what} will also be read aloud by a text-to-speech voice, so write them to be heard: no asides in\n"
+            "  parentheses or brackets, and no slashes between words such as and/or.\n")
+
+
 def reader_instructions(book_text: str, general: str = "") -> str:
     """The reader's instructions in force: those for every book (Settings), then this book's own."""
     book_text, general = (book_text or "").strip(), (general or "").strip()
@@ -324,7 +331,8 @@ def make_plan(sents: list[Sent], keep_percent: int, style: Style, voice: str = "
               genre: str = "nonfiction", instructions: str = "", general_instructions: str = "",
               book: str = "", author: str = "", context: str = "", model: str = "",
               chapter: str = "", attempts: int = 2, log: UsageLog | None = None,
-              levels: dict[int, int] | None = None) -> Plan:
+              levels: dict[int, int] | None = None, listening: bool = True) -> Plan:
+    """listening: the bridges will be spoken, so they're written to be heard."""
     total = sum(_words(s) for s in sents)
     if keep_percent >= 100:
         return Plan([[0, len(sents) - 1]], [], total, total)
@@ -341,7 +349,7 @@ def make_plan(sents: list[Sent], keep_percent: int, style: Style, voice: str = "
             voice=_styles.voice(genre, voice), feedback=feedback, genre=g_name,
             genre_keep=g.keep, dangling=g.dangling, genre_bridges=g.bridges,
             instructions=instructions_block(instructions, general_instructions),
-            chapter=_listing(sents))
+            listening=listening_rule("Bridges") if listening else "", chapter=_listing(sents))
         ids, bridges = _parse(ask_claude(prompt, model, "chapter plan" + (" (retry)" if attempt else ""),
                                          chapter, log), sents)
         ids, bridges = repair(sents, ids, bridges, style, levels)

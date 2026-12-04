@@ -165,6 +165,7 @@ class Options:
     instructions: str = ""
     model: str = ""
     style: str = "plain"             # or "match", "simpler" (summary_style.py)
+    listening: bool = False          # written to be heard (summaries made before this weren't)
 
 
 @dataclass
@@ -276,9 +277,23 @@ def _instructions(book: Book, opt: Options) -> str:
     return "\nTHE READER'S OWN INSTRUCTIONS (follow them where they apply):\n" + "\n".join(parts) + "\n" if parts else ""
 
 
+def listening_text(opt: Options) -> str:
+    """For a summary that will be listened to. Not in the chapter notes' requests, so changing it keeps them."""
+    from .planner import listening_rule
+    return "\n" + listening_rule("Your explanations (not the excerpts, which are quoted as written)") \
+        if opt.listening else ""
+
+
 # ------------------------------------------------------------------ stages
 
+LISTENING_RULE = re.compile(r"\n- [^\n]* will also be read aloud by a text-to-speech voice[^\n]*\n  [^\n]*\n")
+
+
 def _key(*parts) -> str:
+    """What a saved stage was made from. The write-to-be-heard rule is left out, so turning it on or off never
+    throws saved work away by itself: it applies to what's written from then on, or to all of it after
+    Make it again."""
+    parts = [LISTENING_RULE.sub("", p) if isinstance(p, str) else p for p in parts]
     return hashlib.sha1(json.dumps([VERSION, *parts], ensure_ascii=False).encode()).hexdigest()[:16]
 
 
@@ -397,7 +412,7 @@ def make(book: Book, opt: Options, progress: Progress = lambda *_: None,
 
     if opt.style == "match":
         progress("Studying how the book is written…", 0.61)
-    style = style_text(book, opt, lambda: styles.passages([(st, sents[st]) for st in notes],
+    style = listening_text(opt) + style_text(book, opt, lambda: styles.passages([(st, sents[st]) for st in notes],
                                                           {c.path.stem: c.title for c in chapters}))
 
     # 2. outline
@@ -564,7 +579,7 @@ def _of_full(book: Book, opt: Options) -> tuple[dict, list[str], str, dict]:
         return styles.passages([(st, [x for x in chapter_sentences(by_stem[st].path.read_text(encoding="utf-8"))
                                       if x.kind != "note"]) for st in stems], {st: by_stem[st].title for st in stems})
 
-    return s, listing, _instructions(book, opt) + style_text(book, opt, samples), xs
+    return s, listing, _instructions(book, opt) + listening_text(opt) + style_text(book, opt, samples), xs
 
 
 def brief_from_full(book: Book, opt: Options, progress: Progress = lambda *_: None) -> dict:

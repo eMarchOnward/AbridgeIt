@@ -90,6 +90,7 @@ class Book:
     style: str = ""                      # abridgment style for this book; "" = the app setting
     genre: str = "nonfiction"            # "nonfiction" or "fiction": picks the prompt's guidance
     instructions: str = ""               # the reader's own instructions to Claude for this book
+    for_listening: bool = False          # bridges are written to be heard (no asides in brackets, no and/or)
     default_keep: int = 0                # % for chapters without a target; 0 = the app setting
     voices: dict = field(default_factory=dict)   # per-book voice overrides by role (voices.py)
     divided: bool = False                # its chapters were divided further than the EPUB's contents (divide.py)
@@ -127,6 +128,7 @@ class Book:
             book.style = meta.get("style", "")
             book.genre = meta.get("genre", "nonfiction") or "nonfiction"
             book.instructions = meta.get("instructions", "")
+            book.for_listening = bool(meta.get("for_listening", False))
             book.default_keep = int(meta.get("default_keep", 0) or 0)
             book.voices = meta.get("voices") or {}
             book.divided = bool(meta.get("divided"))
@@ -271,6 +273,7 @@ class Book:
         self.meta_path.write_text(
             json.dumps({"title": self.title, "author": self.author, "style": self.style,
                         "genre": self.genre, "instructions": self.instructions,
+                        "for_listening": self.for_listening,
                         "default_keep": self.default_keep, "voices": self.voices, "added": self.added,
                         "divided": self.divided,
                         "links": {"epub": self.linked_epub, "audio": self.linked_audio}}, indent=2,

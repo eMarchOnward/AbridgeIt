@@ -287,6 +287,11 @@ class BookSettingsDialog(QDialog):
                                              "Keep the stories about the author's grandmother.\n"
                                              "Cut the statistics where you can.")
         self.instructions.setMinimumHeight(110)
+        self.listening = QCheckBox("Write the bridges to be heard")
+        self.listening.setChecked(book.for_listening)
+        self.listening.setToolTip("No asides in parentheses and no slashes between words (and/or). Symbols and "
+                                  "abbreviations are said in words by NarrateIt either way.\nTurn it off for books you'll only read, "
+                                  "where those can be useful. It applies to chapters abridged from now on.")
         note = QLabel("Claude follows these when proposing targets and when choosing what to keep, on top of "
                       "the usual rules and your instructions for every book (Settings → AI); where they "
                       "disagree, these win. They apply to chapters abridged from now on.")
@@ -299,6 +304,7 @@ class BookSettingsDialog(QDialog):
         form.addRow("Default target", self.keep)
         form.addRow("Instructions\nfor Claude", self.instructions)
         form.addRow("", note)
+        form.addRow("Bridges", self.listening)
 
         # files
         files = QGroupBox("Files")
@@ -395,14 +401,22 @@ class BookSettingsDialog(QDialog):
                               + f"The app's voice: {app_voice}."))
             pl.addWidget(own)
             editor = VoiceEditor(settings, role, voices.profile(self.book, settings, role))
-            editor.setEnabled(own.isChecked())
-            own.toggled.connect(editor.setEnabled)
+            # changing anything makes it this book's own voice; unticking goes back to the app's
+            editor.edited.connect(lambda own=own: own.setChecked(True))
+            own.toggled.connect(lambda on, e=editor, own=own, role=role: on or self._app_voice(e, own, role))
             pl.addWidget(editor)
             pl.addStretch(1)
             inner.addTab(page, label)
             self.voice_editors[role], self.voice_own[role] = editor, own
         lay.addWidget(inner)
         return w
+
+    def _app_voice(self, editor, own, role: str):
+        from .. import voices
+        editor.blockSignals(True)          # filling it in isn't an edit
+        editor.set_profile(voices.profile(self.book, Settings.load(), role, own_voice=False))
+        editor.blockSignals(False)
+        own.setChecked(False)
 
     def _fill_audio(self):
         b = self.book
@@ -487,6 +501,7 @@ class BookSettingsDialog(QDialog):
         v = self.keep.value()
         b.default_keep = 0 if v == 0 else max(10, v)
         b.instructions = self.instructions.toPlainText().strip()
+        b.for_listening = self.listening.isChecked()
         for role, editor in self.voice_editors.items():
             if self.voice_own[role].isChecked():
                 b.voices[role] = editor.profile()
@@ -954,6 +969,10 @@ class BookView(QWidget):
         why = bridge_audio.unavailable()
         speak.setEnabled(not why and any(self.book.store.active(c) is not None
                                           and not self.book.store.no_audio(c) for c in sel))
+        fix = menu.addAction("Fix pronunciations in bridges…", self.fix_pronunciations)
+        fix.setToolTip("Find the words in this book's bridges the bridge voice doesn't know, and have the AI "
+                       "fix the ones it says wrong")
+        fix.setEnabled(not why)
         menu.addSeparator()
         menu.addAction(f"Set target % for {len(sel)} chapter(s)…", self.set_target_dialog)
         menu.addAction("Clear target", lambda: self._set_targets(sel, None))
@@ -1245,6 +1264,25 @@ class BookView(QWidget):
         worker = AbridgeWorker(self.book, todo, None, Settings.load())
         worker.mark_all = True
         self._run(worker)
+
+    def fix_pronunciations(self):
+        """The words in the bridges that Kokoro guesses at: the AI's fixes, checked, into pronunciation.txt."""
+        if not self.book or self.thread:
+            return
+        from .. import bridge_words, voices
+        s = Settings.load()
+        why = bridge_words.supported(voices.profile(self.book, s, "bridge"))
+        if why:
+            QMessageBox.information(self, "Fix pronunciations", why)
+            return
+        if not bridge_words.bridge_texts(self.book):
+            QMessageBox.information(self, "Fix pronunciations", "This book has no bridges yet: abridge some "
+                                    "chapters first.")
+            return
+        from .pronunciation_dialog import PronunciationDialog
+        dlg = PronunciationDialog(self.book, s, self)
+        if dlg.exec() == QDialog.Accepted and dlg.respeak:
+            self._start_worker(dlg.respeak, None, speak_only=True)
 
     def speak_selected(self):
         sel = [c for c in self._selected_chapters() if self.book.store.active(c) is not None

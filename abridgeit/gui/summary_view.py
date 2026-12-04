@@ -162,6 +162,11 @@ class SummaryDialog(QDialog):
         self.instructions = QPlainTextEdit(saved.get("instructions", ""))
         self.instructions.setPlaceholderText("Optional, e.g. Focus on the practical advice.\nExplain technical terms.")
         self.instructions.setMaximumHeight(80)
+        self.listening = QCheckBox("Write it to be heard: no asides in parentheses, no and/or")
+        self.listening.setChecked(bool(saved.get("listening", False)))
+        self.listening.setToolTip("For a summary you'll listen to. Turn it off for one you'll only read, where "
+                                  "parentheses can be useful. Symbols and abbreviations are said in words by NarrateIt either way.\nThe author's own words in the excerpts "
+                                  "are always kept as written.")
         self.speak = QCheckBox()
         why = bridge_audio.unavailable()
         self.speak.setEnabled(not why)
@@ -178,6 +183,7 @@ class SummaryDialog(QDialog):
         self.form = form
         form.addRow("Style", self.style_box)
         form.addRow("Instructions", self.instructions)
+        form.addRow("", self.listening)
         self.reread = QCheckBox("Read the chapters again (otherwise their saved notes are used, which costs less)")
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
         label = "Make it again" if self.redo else "Carry on" if sm.started(book) else "Create"
@@ -258,7 +264,8 @@ class SummaryDialog(QDialog):
     def options(self) -> sm.Options:
         return sm.Options(self.length.currentData(), self.instructions.toPlainText().strip(),
                           Settings.load().chapter_model(),
-                          "plain" if self.fiction() else self.style_box.currentData())
+                          "plain" if self.fiction() else self.style_box.currentData(),
+                          self.listening.isChecked())
 
     def fresh(self) -> str:
         if not self.redo or self.was != self.kind.currentData():

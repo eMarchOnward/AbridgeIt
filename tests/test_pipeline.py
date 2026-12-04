@@ -122,6 +122,22 @@ def test_prompt_genres_and_instructions(monkeypatch):
     assert "{" not in fic.split("Reply with JSON only:")[0]      # every slot was filled
 
 
+def test_bridges_written_to_be_heard_or_read(monkeypatch):
+    from abridgeit import summary
+    heard = _captured_prompt(monkeypatch)
+    assert "Bridges will also be read aloud" in heard and "and/or" in heard
+    read = _captured_prompt(monkeypatch, listening=False)
+    assert "read aloud" not in read and "{" not in read.split("Reply with JSON only:")[0]
+    assert summary.listening_text(summary.Options()) == ""          # summaries made before the option
+    assert "read aloud" in summary.listening_text(summary.Options(listening=True))
+    # turning it on or off doesn't throw saved summary work away
+    from abridgeit import planner
+    prompt = "Write the recap.\nTHE READER'S OWN INSTRUCTIONS:\nBe brief.\n{}Reply with JSON."
+    for rule in (summary.listening_text(summary.Options(listening=True)),
+                 "\n" + planner.listening_rule("The recap and its notes (not the quoted excerpts)")):
+        assert summary._key("part", prompt.format(rule), "m") == summary._key("part", prompt.format(""), "m")
+
+
 def test_instructions_for_every_book(monkeypatch):
     from abridgeit import bookpass, planner
     only = _captured_prompt(monkeypatch, general_instructions="Keep all dialogue.")

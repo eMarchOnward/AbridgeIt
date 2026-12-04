@@ -42,4 +42,4 @@ build-backend = "setuptools.build_meta"
 include = ["abridgeit*"]
 
 [tool.uv.sources]
-epub2tts-kokoro = { path = "../epub2tts-kokoro", editable = true }
+epub2tts-kokoro = { path = "../NarrateIt", editable = true }

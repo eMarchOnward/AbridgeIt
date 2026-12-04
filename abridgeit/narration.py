@@ -184,8 +184,10 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
 
 
 def _spoken(s) -> str:
+    """What the voice says for a sentence (as NarrateIt says it: bridge_audio.speakable)."""
+    from .bridge_audio import speakable
     text = _plain(s.text)
-    return text + "." if s.kind == "heading" and not re.search(r"[.!?:]$", text) else text
+    return speakable(text + "." if s.kind == "heading" and not re.search(r"[.!?:]$", text) else text)
 
 
 def _lexicon(profile: dict) -> tuple[dict[str, str], re.Pattern | None]:

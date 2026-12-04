@@ -421,6 +421,9 @@ def make(book: Book, opt: sm.Options, progress: sm.Progress = lambda *_: None,
         raise ValueError("This book has no chapters to recap.")
     extra = f"\nTHE READER'S OWN INSTRUCTIONS (follow them where the rules above allow):\n{opt.instructions}\n" \
         if opt.instructions else ""
+    if opt.listening:
+        from .planner import listening_rule
+        extra += "\n" + listening_rule("The recap and its notes (not the quoted excerpts)")
     share = LENGTHS.get(opt.length, LENGTHS["standard"])[1]
     title = {c.path.stem: c.title for c in reads(book)}
     done: list[dict] = []                                   # each part's notes, in order

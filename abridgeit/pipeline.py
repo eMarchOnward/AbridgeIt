@@ -378,7 +378,7 @@ def abridge_chapter(book: Book, chapter: Chapter, keep_percent: int,
                      general_instructions=general,
                      book=book.title, author=book.author,
                      context=chapter_context(book, chapter), model=claude_model, chapter=chapter.path.stem,
-                     log=book.store.log_usage, levels=levels)
+                     log=book.store.log_usage, levels=levels, listening=book.for_listening)
     _stop_check(should_stop)
 
     if al.method.startswith("whisper"):

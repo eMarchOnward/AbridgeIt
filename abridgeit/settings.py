@@ -54,6 +54,7 @@ class Settings:
     api_max_tokens: int = 0         # longest reply asked for; 0 = the endpoint's default
     api_temperature: float = -1.0   # below 0 = the endpoint's default
     # text-to-speech for bridges (epub2tts-kokoro; see bridge_audio.py)
+    tts_conversion: str = ""        # one of NarrateIt's named conversion settings ("" = the tts_* below)
     tts_engine: str = "onnx"        # "onnx" or "torch" (Kokoro), "edge" (Microsoft, online)
     tts_model_path: str = ""        # "" = epub2tts-kokoro's models folder
     tts_voices_path: str = ""

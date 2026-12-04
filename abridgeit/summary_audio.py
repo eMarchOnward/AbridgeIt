@@ -201,6 +201,7 @@ def generate(book: Book, settings, progress: Callable[[str, float], None] = lamb
     items (a novel's story so far), keeping the clips of any others made in the same voice."""
     import soundfile as sf
     from .bridge_audio import SR, book_loudness, lufs, match_loudness
+    from .bridge_audio import speakable
     from .narration import TARGET_LUFS, _lexicon, _sentence_id
     s = sm.load(book)
     if s is None and its is None:
@@ -222,7 +223,7 @@ def generate(book: Book, settings, progress: Callable[[str, float], None] = lamb
     for it in todo:
         if should_stop():
             raise Stopped()
-        text, n = _spoken(it), len(it.text.split())
+        text, n = speakable(_spoken(it)), len(it.text.split())     # what the voice says (as NarrateIt says it)
         path = d / f"{_sentence_id(key + it.kind[:1], text, lexicon)}.flac"
         if not path.exists():
             if speaker is None:
