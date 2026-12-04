@@ -49,7 +49,7 @@ def test_a_voice_can_be_a_named_voice(monkeypatch, tmp_path):
 
 def test_the_voice_gets_prepared_text_and_old_clips_still_play(monkeypatch):
     assert bridge_audio.speakable("Henry VIII met Dr. Smith.") == "Henry the Eighth met Doctor Smith."
-    monkeypatch.setattr(bridge_audio, "speakable", lambda t: t.replace("e.g.", "for example"))
+    monkeypatch.setattr(bridge_audio, "speakable", lambda t, forms=None: t.replace("e.g.", "for example"))
     old = bridge_audio._clip_name(30, 0, "k", "Cats, e.g. Misty, *purr*.", prepared=False)
     new = bridge_audio._clip_name(30, 0, "k", "Cats, e.g. Misty, *purr*.")
     assert old != new

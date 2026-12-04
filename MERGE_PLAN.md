@@ -114,7 +114,8 @@ Each phase leaves the app working and the tests passing.
 - Chapter menu:
   - Don't narrate / Narrate. Suggest notes, bibliography and index (`apparatus_reason`).
   - Narrate the selected chapters.
-  - Renumber chapters, delete chapters.
+  - Delete chapters. (Renumbering was left out: a chapter's file name keys its targets, places, versions,
+    summary notes and export choices, so renaming it would risk losing them; gaps in the numbers do no harm.)
 - **Prepare for TTS…** uses the same scan and review dialog. One change: the replacements you accept
   become the book's *spoken forms*, applied when the voice speaks, rather than edits to the chapter
   files. That way:

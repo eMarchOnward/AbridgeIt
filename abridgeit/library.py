@@ -57,6 +57,9 @@ def same_book(title_a: str, author_a: str, title_b: str, author_b: str) -> bool:
     return True
 
 
+TEXT_DIR = "text"          # a book's own copy of its .txt/.md text (textbook.py)
+
+
 # ---------------------------------------------------------------- book
 
 @dataclass
@@ -99,6 +102,8 @@ class Book:
     audio_files: list[Path] = field(default_factory=list)
     linked_epub: dict | None = None      # {"path", "size", "mtime"}: an EPUB left where it was
     linked_audio: list[dict] = field(default_factory=list)   # the same for each audio file, in order
+    text_source: Path | None = None      # a book without an EPUB: its .txt/.md file or folder (textbook.py)
+    linked_text: dict | None = None      # the same, left where it was
     missing: list[str] = field(default_factory=list)   # linked files that aren't there (computed)
     changed: list[str] = field(default_factory=list)   # linked files whose size changed (computed)
 
@@ -136,6 +141,7 @@ class Book:
             links = meta.get("links") or {}
             book.linked_epub = links.get("epub")
             book.linked_audio = list(links.get("audio") or [])
+            book.linked_text = links.get("text")
         except (OSError, ValueError):
             pass
         book.refresh()
@@ -149,6 +155,12 @@ class Book:
         if not book.title:
             if book.epub:
                 book.title, book.author = epub_metadata(book.epub)
+            elif book.text_source:
+                try:
+                    from .textbook import read_source
+                    book.title, book.author = read_source(book.text_source)[:2]
+                except (OSError, ValueError):
+                    pass
             elif book.audio_files:
                 book.title, book.author = aud.audio_tags(book.audio_files[0])
         return book
@@ -161,6 +173,11 @@ class Book:
         else:
             epubs = sorted(self.folder.glob("*.epub"))
             self.epub = epubs[0] if epubs else None
+        if self.linked_text:
+            self.text_source = self._check(self.linked_text)
+        else:
+            own = self.folder / TEXT_DIR
+            self.text_source = own if own.is_dir() else None
         if self.linked_audio:
             files = [self._check(link) for link in self.linked_audio]
             # All or nothing: segment and transcript bookkeeping assume the whole audiobook is there.
@@ -181,7 +198,17 @@ class Book:
 
     @property
     def is_linked(self) -> bool:
-        return bool(self.linked_epub or self.linked_audio)
+        return bool(self.linked_epub or self.linked_audio or self.linked_text)
+
+    @property
+    def has_text(self) -> bool:
+        """It has an EPUB, or .txt/.md text, to read chapters from."""
+        return self.epub is not None or self.text_source is not None
+
+    @property
+    def source_name(self) -> str:
+        """"EPUB", "text" or "" (neither)."""
+        return "EPUB" if self.epub else "text" if self.text_source else ""
 
     def file_ref(self, path: Path) -> str:
         """How timing data refers to an audio file: relative to the book folder if inside it, else absolute."""
@@ -213,15 +240,23 @@ class Book:
         Recycle Bin) with everything made from its text. The audiobook and its transcripts stay."""
         root = self.store.root
         own = [] if self.linked_epub or not self.epub else [self.epub]
+        if not self.linked_text and self.text_source:
+            own.append(self.text_source)          # .txt/.md text instead of an EPUB: the same
         trash([*own, self.chapters_dir, root / "chapters", root / "summary", root / "book_map.json"])
-        self.linked_epub, self.divided = None, False
+        self.linked_epub, self.linked_text, self.divided = None, None, False
         self.save_meta()
         self.store.forget_text()
         self.refresh()
 
     def replace_epub(self, path: Path, mode: str = "link") -> int:
-        """Use another EPUB for this book. Returns how many chapters it has. Reads it first, so a file that
-        can't be read changes nothing. The book keeps its title, audiobook and settings."""
+        """Use another EPUB (or .txt/.md file or folder) for this book. Returns how many chapters it has. Reads it
+        first, so a file that can't be read changes nothing. The book keeps its title, audiobook and settings."""
+        from .textbook import is_text, read_source
+        if path.is_dir() or is_text(path):
+            read_source(path)                       # raises if there's no text
+            self.remove_epub()
+            self.set_text(path, mode)
+            return len(self.extract_chapters())
         if not read_chunks(path):
             raise ValueError(f"{path.name} has no text.")
         if not self.linked_epub and self.epub and path.resolve() == self.epub.resolve():
@@ -237,6 +272,23 @@ class Book:
                 _transfer(path, target, mode)
             self.refresh()
         return len(self.extract_chapters())
+
+    def set_text(self, path: Path, mode: str = "link") -> None:
+        """Use a .txt/.md file or folder as the book's text: linked where it is, or moved or copied into the
+        book's text folder."""
+        from .textbook import text_files
+        if mode == "link":
+            self.linked_text = _link(path)
+        else:
+            own = self.folder / TEXT_DIR
+            files = [path] if path.is_file() else text_files(path)
+            for f in files:
+                _transfer(f, own / f.name, mode)
+            if mode == "move" and path.is_dir():
+                _remove_empty_dirs(path)
+            self.linked_text = None
+        self.save_meta()
+        self.refresh()
 
     def link_audio(self, files: list[Path]) -> None:
         self.linked_audio = [_link(f) for f in files]
@@ -276,7 +328,8 @@ class Book:
                         "for_listening": self.for_listening,
                         "default_keep": self.default_keep, "voices": self.voices, "added": self.added,
                         "divided": self.divided,
-                        "links": {"epub": self.linked_epub, "audio": self.linked_audio}}, indent=2,
+                        "links": {"epub": self.linked_epub, "audio": self.linked_audio,
+                                  "text": self.linked_text}}, indent=2,
                        ensure_ascii=False),
             encoding="utf-8")
 
@@ -347,8 +400,11 @@ class Book:
     def extract_chapters(self, replace: bool = False, divide: bool | None = None) -> list[Path]:
         """Extract chapters from the EPUB. With replace, old chapter files go to the recycle bin first. divide:
         whether to divide chapters that are far too long (None: for a book's first extraction, else as before)."""
-        if not self.epub:
-            raise ValueError("This book has no EPUB.")
+        if not self.epub and not self.text_source:
+            raise ValueError("This book has no EPUB or text.")
+        if not self.epub:                         # .txt/.md: read the chapters before the old ones go
+            from .textbook import read_source, write_chapters
+            chapters = read_source(self.text_source)[2]
         if self.chapters_dir.exists():
             if not replace and any(self.chapters_dir.iterdir()):
                 return [c.path for c in self.chapters()]
@@ -360,6 +416,8 @@ class Book:
             stored = self.store.root / "chapters"
             if stored.exists():
                 send2trash(str(stored))
+        if not self.epub:
+            return write_chapters(chapters, self.chapters_dir)
         divide = divide is not False
         if divide:                                # remembered only if it makes a difference
             divide = len(read_chunks(self.epub, True)) != len(read_chunks(self.epub))
@@ -392,7 +450,7 @@ def trash(paths: list[Path]) -> None:
 
 @dataclass
 class _Item:
-    kind: str                 # "epub" or "audio"
+    kind: str                 # "epub", "text" (.txt/.md, a file or a folder) or "audio"
     files: list[Path]
     title: str
     author: str
@@ -430,19 +488,36 @@ def _epub_item(path: Path) -> _Item:
     return _Item("epub", [path], title or path.stem, author)
 
 
+def _text_item(path: Path) -> _Item | None:
+    from .textbook import read_source
+    try:
+        title, author, _ = read_source(path)
+    except (OSError, ValueError):
+        return None
+    return _Item("text", [path], title, author, path if path.is_dir() else None)
+
+
 def classify(paths: list[Path]) -> list[_Item]:
-    """Turn dropped files/folders into EPUBs and audiobooks (loose audio files grouped by album)."""
+    """Turn dropped files/folders into EPUBs, texts and audiobooks (loose audio files grouped by album). A folder
+    of .txt/.md files with no EPUB or audio in it is one book's text; a loose .txt/.md file is a book."""
+    from .textbook import is_text, text_files
     items: list[_Item] = []
     loose_audio: dict[str, list[Path]] = {}
     for p in paths:
         if p.is_dir():
-            for e in sorted(p.rglob("*.epub")):
+            epubs = sorted(p.rglob("*.epub"))
+            for e in epubs:
                 items.append(_epub_item(e))
             files = aud.find_audio(p, skip_dirs=set())
             if files:
                 items.append(_audio_item(files, p))
+            if not epubs and not files and text_files(p) and (t := _text_item(p)):
+                items.append(t)
         elif p.suffix.lower() == ".epub":
             items.append(_epub_item(p))
+        elif is_text(p):
+            if t := _text_item(p):
+                items.append(t)
         elif aud.is_audio(p):
             album = aud.audio_tags(p)[0] or p.parent.name
             loose_audio.setdefault(album, []).append(p)
@@ -490,9 +565,21 @@ def _remove_empty_dirs(folder: Path) -> None:
 def add_item(book: Book, item: _Item, mode: str, report: ImportReport) -> bool:
     """Add an EPUB or audiobook to a book. mode: "link" (leave it where it is), "move" or "copy"."""
     book.refresh()
-    if item.kind == "epub":
-        if book.epub:
-            report.note(f"Skipped {item.files[0].name}: “{book.display_title}” already has an EPUB. To use this "
+    if item.kind == "text":
+        if book.has_text:
+            report.note(f"Skipped {item.files[0].name}: “{book.display_title}” already has its "
+                        f"{book.source_name}. To use this instead: Book settings → Files → Replace…")
+            return False
+        book.title, book.author = book.title or item.title, book.author or item.author
+        book.set_text(item.files[0], mode)
+        try:
+            n = len(book.extract_chapters())
+            report.note(f"Added the text of “{book.display_title}”: {n} chapter{'s' if n != 1 else ''}.")
+        except Exception as exc:
+            report.note(f"Added the text of “{book.display_title}”, but reading its chapters failed: {exc}")
+    elif item.kind == "epub":
+        if book.has_text:
+            report.note(f"Skipped {item.files[0].name}: “{book.display_title}” already has its {book.source_name}. To use this "
                         "one instead: Book settings → Files → Replace EPUB…")
             return False
         book.title, book.author = item.title, item.author or book.author   # EPUB metadata wins
@@ -538,8 +625,8 @@ def import_paths(root: Path, paths: list[Path], mode: str = "link") -> ImportRep
     """Import dropped files/folders into the library, creating 'Title - Author' folders as needed."""
     report = ImportReport()
     books = scan_library(root)
-    # EPUBs first, so a new book folder is named from the (cleaner) EPUB metadata.
-    for item in sorted(classify(paths), key=lambda i: i.kind != "epub"):
+    # EPUBs first, so a new book folder is named from the (cleaner) EPUB metadata; then text
+    for item in sorted(classify(paths), key=lambda i: ("epub", "text", "audio").index(i.kind)):
         book = next((b for b in books if same_book(item.title, item.author, b.title, b.author)), None)
         if book is None:
             folder = root / book_folder_name(item.title, item.author)

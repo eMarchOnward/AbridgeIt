@@ -120,7 +120,7 @@ def test_m4b_new_book_then_epub_on_card(tmp_path):
 
     # A second EPUB is refused.
     report = add_to_book(book, [make_epub(tmp_path / "third.epub")], "copy")
-    assert "already has an EPUB" in report.messages[0]
+    assert "already has its EPUB" in report.messages[0]
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="needs ffmpeg")

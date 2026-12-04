@@ -279,7 +279,8 @@ class MainWindow(QMainWindow):
         if not self._need_root():
             return
         files, _ = QFileDialog.getOpenFileNames(
-            self, "Add EPUBs or audiobook files", "", f"Books (*.epub {AUDIO_GLOBS});;EPUB (*.epub);;{AUDIO_FILTER}")
+            self, "Add EPUBs, text or audiobook files", "",
+            f"Books (*.epub *.txt *.md {AUDIO_GLOBS});;EPUB (*.epub);;Text (*.txt *.md);;{AUDIO_FILTER}")
         if files:
             self.import_files([Path(f) for f in files])
 
@@ -297,18 +298,18 @@ class MainWindow(QMainWindow):
             menu.addAction("Create recap…" if book.genre == "fiction" else "Create summary…", lambda: self._make_summary(book)).setEnabled(bool(book.chapters()))
         match = menu.addAction("Match every chapter to the audio",
                                lambda: (self.open_book(book), self.book_view.match_all()))
-        match.setEnabled(bool(book.audio_files and book.epub))
+        match.setEnabled(bool(book.audio_files and book.has_text))
         export = menu.addAction("Export EPUB…", lambda: (self.open_book(book), self.book_view.export_dialog()))
         export.setEnabled(book.epub is not None)
         export_audio = menu.addAction("Export audiobook…",
                                       lambda: (self.open_book(book), self.book_view.audiobook_dialog()))
         export_audio.setEnabled(bool(book.audio_files))
         propose = menu.addAction("Propose targets…", lambda: (self.open_book(book), self.book_view.propose_dialog()))
-        propose.setEnabled(book.epub is not None)
+        propose.setEnabled(bool(book.chapters()))
         menu.addAction("Skip silences…", lambda: (self.open_book(book), self.book_view.settings_dialog("Playback")))
         menu.addSeparator()
-        add_epub = menu.addAction("Add EPUB…", lambda: self._pick_for_book(book, "epub"))
-        add_epub.setEnabled(book.epub is None)
+        add_epub = menu.addAction("Add EPUB or text…", lambda: self._pick_for_book(book, "epub"))
+        add_epub.setEnabled(not book.has_text)
         add_audio = menu.addAction("Add audiobook files…", lambda: self._pick_for_book(book, "audio"))
         add_folder = menu.addAction("Add audiobook folder…", lambda: self._pick_for_book(book, "folder"))
         add_audio.setEnabled(not book.audio_files)
@@ -322,7 +323,8 @@ class MainWindow(QMainWindow):
 
     def _pick_for_book(self, book: Book, kind: str):
         if kind == "epub":
-            f, _ = QFileDialog.getOpenFileName(self, f"EPUB for {book.display_title}", "", "EPUB (*.epub)")
+            f, _ = QFileDialog.getOpenFileName(self, f"EPUB or text for {book.display_title}", "",
+                                               "Book text (*.epub *.txt *.md);;EPUB (*.epub);;Text (*.txt *.md)")
             paths = [Path(f)] if f else []
         elif kind == "audio":
             fs, _ = QFileDialog.getOpenFileNames(self, f"Audiobook for {book.display_title}", "", AUDIO_FILTER)
@@ -339,7 +341,7 @@ class MainWindow(QMainWindow):
         start = next((str(p) for p in first.parents if p.exists()), "")
         f, _ = QFileDialog.getOpenFileName(
             self, f"Where is {first.name} now?", start,
-            f"Book files (*.epub {AUDIO_GLOBS});;All files (*)")
+            f"Book files (*.epub *.txt *.md {AUDIO_GLOBS});;All files (*)")
         if not f:
             return
         still = book.relink(Path(f))

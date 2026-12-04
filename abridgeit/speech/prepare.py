@@ -251,10 +251,18 @@ def line_changes(line: str, skip: Callable[[tuple], bool] | None = None) -> list
     return taken
 
 
-def prepared_line(line: str) -> str:
-    """The line with every change line_changes suggests made (what Prepare for TTS does if all are accepted)."""
-    for start, end, _, suggestion, _ in reversed(line_changes(line)):
-        line = line[:start] + suggestion + line[end:]
+def prepared_line(line: str, forms: dict[str, str] | None = None) -> str:
+    """The line with every change line_changes suggests made (what Prepare for TTS does if all are accepted).
+    forms: what to say instead, by Finding.key ("kind|text|suggestion"); the text itself to leave it as written."""
+    for start, end, original, suggestion, kind in reversed(line_changes(line)):
+        said = forms.get(f"{kind}|{original.strip()}|{suggestion.strip()}", suggestion) if forms else suggestion
+        before, after = line[:start], line[end:]
+        if said != suggestion:           # the reader's own words: keep a space between them and the text
+            if said[:1].isalnum() and before[-1:].isalnum():
+                said = " " + said
+            if said[-1:].isalnum() and after[:1].isalnum():
+                said += " "
+        line = before + said + after
     return line
 
 

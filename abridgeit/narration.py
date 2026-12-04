@@ -109,6 +109,8 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
     key = voices.key({**profile, "dictionaries": []}, settings, NARRATION_VERSION,
                      *(("paragraphs", PIECES_VERSION, piece_chars) if paragraphs else ()))
     lexicon = _lexicon(profile)
+    from .spoken_forms import load as spoken_forms
+    forms = spoken_forms(book)                     # Prepare for TTS: how this book's words are said
     folder = store.chapter_dir(ch) / "narration"
     cache = folder / "sentences"
     cache.mkdir(parents=True, exist_ok=True)
@@ -139,7 +141,7 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
         for s in todo:
             if should_stop():
                 raise Stopped()
-            text = _spoken(s)
+            text = _spoken(s, forms)
             path = cache / f"{_sentence_id(key, text, lexicon)}.flac"
             used.add(path.stem)
             if path.exists():
@@ -151,7 +153,7 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
             clips[s.id] = audio
             words_done += len(s.text.split())
     else:
-        said = {s.id: _spoken(s) for s in todo}
+        said = {s.id: _spoken(s, forms) for s in todo}
         groups = pieces_of(todo, {i: len(t) for i, t in said.items()}, piece_chars)
         jobs = []                                   # (piece, its text, its cache file)
         for g in groups:
@@ -268,11 +270,11 @@ def _place(group: list, audio: np.ndarray, said: dict[int, str], clips: dict, wi
         within[s.id] = (*speech_extent(clip, SR), group[0].id)
 
 
-def _spoken(s) -> str:
-    """What the voice says for a sentence (bridge_audio.speakable)."""
+def _spoken(s, forms: dict | None = None) -> str:
+    """What the voice says for a sentence (bridge_audio.speakable), with the book's spoken forms."""
     from .bridge_audio import speakable
     text = _plain(s.text)
-    return speakable(text + "." if s.kind == "heading" and not re.search(r"[.!?:]$", text) else text)
+    return speakable(text + "." if s.kind == "heading" and not re.search(r"[.!?:]$", text) else text, forms)
 
 
 def _lexicon(profile: dict) -> tuple[dict[str, str], re.Pattern | None]:

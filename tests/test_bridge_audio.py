@@ -24,7 +24,7 @@ def book(tmp_path, monkeypatch):
         calls.append(text)
         return np.full(bridge_audio.SR, 0.1, dtype=np.float32)       # one second of "speech"
 
-    monkeypatch.setattr(bridge_audio, "speak", lambda settings, text, profile=None: fake_speak(settings, text))
+    monkeypatch.setattr(bridge_audio, "speak", lambda settings, text, profile=None, forms=None: fake_speak(settings, text))
     monkeypatch.setattr(bridge_audio, "settings_key", lambda s, p=None: f"key-{(p or {}).get('voice', s.tts_voice)}")
     b.calls = calls
     return b

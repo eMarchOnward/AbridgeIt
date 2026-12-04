@@ -92,20 +92,21 @@ def settings_key(settings, profile: dict | None = None) -> str:
                       settings.tts_match_loudness)
 
 
-def speak(settings, text: str, profile: dict | None = None) -> np.ndarray:
-    """Mono float32 speech at SR (the bridge voice unless another profile is given)."""
+def speak(settings, text: str, profile: dict | None = None, forms: dict | None = None) -> np.ndarray:
+    """Mono float32 speech at SR (the bridge voice unless another profile is given). forms: the book's spoken
+    forms (spoken_forms.py)."""
     from .speech.engines import make_speaker
     from . import voices
     p = profile or voices.app_profile(settings, "bridge")
-    audio = make_speaker(voices.tts_settings(p, settings)).speak(speakable(_plain(text)))
+    audio = make_speaker(voices.tts_settings(p, settings)).speak(speakable(_plain(text), forms))
     return np.asarray(audio, dtype=np.float32)
 
 
-def speakable(text: str) -> str:
-    """Text as the voice says it (symbols, abbreviations, Roman numerals, units in words). The
-    written text stays as it is; only the voice gets this."""
+def speakable(text: str, forms: dict | None = None) -> str:
+    """Text as the voice says it (symbols, abbreviations, Roman numerals, units in words), with a book's spoken
+    forms (spoken_forms.py) if given. The written text stays as it is; only the voice gets this."""
     from .speech import speakable as prepare
-    return prepare(text)
+    return prepare(text, forms)
 
 
 def _plain(text: str) -> str:
@@ -187,20 +188,23 @@ def clips(book: Book, ch: Chapter, keep: int) -> list[Clip] | None:
     folder = book.store.chapter_dir(ch) / "bridges"
     out = [Clip(c["index"], c["after"], folder / c["file"], c["seconds"]) for c in m.get("clips", [])]
     v = book.store.version(ch, keep)
+    from .spoken_forms import load as spoken_forms
+    forms = spoken_forms(book)
     if v is None or len(out) != len(v.bridges) or not all(c.path.exists() for c in out):
         return None
     # A version re-made at the same % has new bridge text: its old clips must not play.
     key = m.get("key", "")
     for c, b in zip(out, v.bridges):
         # clips spoken before the text was prepared for speaking still play, until the bridges are made again
-        if c.path.name not in (_clip_name(keep, c.index, key, b.text), _clip_name(keep, c.index, key, b.text, False))                 or c.after != b.after:
+        if c.path.name not in (_clip_name(keep, c.index, key, b.text, forms=forms),
+                               _clip_name(keep, c.index, key, b.text, False))                 or c.after != b.after:
             return None
     return out
 
 
-def _clip_name(keep: int, index: int, key: str, text: str, prepared: bool = True) -> str:
+def _clip_name(keep: int, index: int, key: str, text: str, prepared: bool = True, forms: dict | None = None) -> str:
     """Named after what the voice says, so a clip is made again only when that changes."""
-    said = speakable(_plain(text)) if prepared else _plain(text)
+    said = speakable(_plain(text), forms) if prepared else _plain(text)
     h = hashlib.sha1(f"{key}|{said}".encode()).hexdigest()[:10]
     return f"keep{keep}_b{index:02d}_{h}.wav"
 
@@ -226,15 +230,17 @@ def generate(book: Book, ch: Chapter, keep: int, settings, progress: Progress = 
     profile = voices.profile(book, settings, "bridge")
     key = settings_key(settings, profile)
     target = book_loudness(book, ch) if settings.tts_match_loudness else None
+    from .spoken_forms import load as spoken_forms
+    forms = spoken_forms(book)
     made, out = 0, []
     for i, b in enumerate(v.bridges):
         if should_stop():
             raise Stopped()
         text = _plain(b.text)
-        path = folder / _clip_name(keep, i, key, b.text)
+        path = folder / _clip_name(keep, i, key, b.text, forms=forms)
         if not path.exists():
             progress(f"Speaking bridge {i + 1} of {len(v.bridges)}…", i / max(1, len(v.bridges)))
-            audio = speak(settings, text, profile)
+            audio = speak(settings, text, profile, forms)
             if target is not None:
                 level = lufs(audio)
                 if level is not None:

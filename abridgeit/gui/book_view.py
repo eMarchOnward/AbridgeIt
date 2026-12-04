@@ -427,13 +427,22 @@ class BookSettingsDialog(QDialog):
             self.epub_label.setText(f"EPUB, linked{state}:\n{b.linked_epub['path']}")
         elif b.epub:
             self.epub_label.setText(f"EPUB, in the book folder:\n{b.epub.name}")
+        elif b.linked_text:
+            state = " (not found)" if b.text_source is None else ""
+            self.epub_label.setText(f"Text (.txt/.md), linked{state}:\n{b.linked_text['path']}")
+        elif b.text_source:
+            self.epub_label.setText(f"Text (.txt/.md), in the book folder:\n{b.text_source}")
         else:
-            self.epub_label.setText("No EPUB. Drop one on the book page to add it.")
-        self.extract_btn.setEnabled(b.epub is not None)
-        has = bool(b.epub or b.linked_epub)
-        self.replace_btn.setText("Replace EPUB…" if has else "Add EPUB…")
+            self.epub_label.setText("No EPUB or text. Drop one (or a .txt/.md file or folder) on the book page "
+                                    "to add it.")
+        what = "text" if b.text_source or b.linked_text else "EPUB"
+        self.extract_btn.setText(f"Re-extract chapters from the {what}")
+        self.extract_btn.setEnabled(b.has_text)
+        has = bool(b.epub or b.linked_epub or b.text_source or b.linked_text)
+        self.replace_btn.setText(f"Replace {what}…" if has else "Add EPUB or text…")
+        self.remove_btn.setText(f"Remove {what}…")
         self.remove_btn.setEnabled(has)
-        self.remove_btn.setToolTip("The file itself is left alone" if b.linked_epub else
+        self.remove_btn.setToolTip("The file itself is left alone" if b.linked_epub or b.linked_text else
                                    "Moves it to the Recycle Bin")
         self.divide_btn.setEnabled(b.epub is not None)
 
@@ -697,7 +706,7 @@ class BookView(QWidget):
         accent = th.current().accent
         self.meta.setText(" · ".join(x if x.startswith("<a ") else escape(x) for x in [
             book.author,
-            "EPUB" if book.epub else "no EPUB",
+            book.source_name or "no EPUB",
             (book.audio_summary() or "no audiobook") + (" (linked)" if book.is_linked else ""),
             book.length_text() if book.audio_files else "",
             f"⚠ {len(book.missing)} linked file(s) not found: see Book settings" if book.missing else "",
@@ -706,7 +715,7 @@ class BookView(QWidget):
             (f'<a href="gaps" style="color:{accent}">unmatched audio: {gaps}</a>' if gaps else ""),
             book.store.usage_summary(),
         ] if x))
-        tip = [book.epub.name if book.epub else ""]
+        tip = [book.epub.name if book.epub else str(book.text_source or "")]
         if bm:
             tip.append("Click “book pass” to read Claude's explanation.")
         if book.instructions:
@@ -714,7 +723,8 @@ class BookView(QWidget):
         self.meta.setToolTip("\n\n".join(x for x in tip if x))
         self._load_chapters()
         self._update_resume_tip()
-        self.narrate_btn.setVisible(not book.audio_files and book.epub is not None)
+        self.narrate_btn.setVisible(not book.audio_files and bool(self.chapters))
+        self.export_btn.setVisible(book.epub is not None)        # an abridged copy of the EPUB
         self._update_buttons()
 
     def _update_buttons(self):
@@ -865,14 +875,22 @@ class BookView(QWidget):
                 t.selectRow(row)
         self._fill_audio_column(audio, words, sum(p.length for p in parts))
         if not self.chapters:
-            self.status.setText("No chapters. Drop an EPUB on this window to add one." if not self.book.epub
-                                else "No chapters left. Book settings can extract them again.")
+            self.status.setText("No chapters. Drop an EPUB, or .txt/.md text, on this window to add it."
+                                if not self.book.has_text else "No chapters left. Book settings can extract them again.")
 
     def _fill_audio_column(self, audio: list[tuple[float | None, str]], words: list[int], total: float):
         """Known lengths as they are; the rest estimated from each chapter's share of the words in the
         audio not yet accounted for (the audio files are parts, not chapters, so nothing says where a
         chapter is until it's matched to the text)."""
         store, muted = self.book.store, self.palette().placeholderText()
+        skipped = {}                # stem: why ("chosen", or why it's suggested)
+        if not self.book.audio_files:
+            from .narrate_dialog import choice
+            saved = store._state().get("narrate_choices", {})
+            for ch in self.chapters:
+                c, why = choice(self.book, ch, saved)
+                if c == "skip":
+                    skipped[ch.path.stem] = why or "chosen"
         known = sum(sec for sec, _ in audio if sec)
         unknown_words = sum(w for ch, (sec, _), w in zip(self.chapters, audio, words)
                             if not sec and not store.no_audio(ch))
@@ -882,6 +900,11 @@ class BookView(QWidget):
             if store.no_audio(ch):
                 item = _ro_item("no audio", RIGHT, "Marked as not narrated: it isn't looked for in the audiobook, "
                                 "and can be read and abridged as text. Right-click → No audio to unmark it.")
+                item.setForeground(muted)
+            elif not self.book.audio_files and not sec and skipped.get(ch.path.stem):
+                item = _ro_item("not narrated", RIGHT, "Left out of the audiobook AbridgeIt makes"
+                                + (f" ({skipped[ch.path.stem]})" if skipped[ch.path.stem] != "chosen" else "")
+                                + ". Right-click → Don't narrate to narrate it.")
                 item.setForeground(muted)
             elif sec:
                 item = _ro_item(format_duration(sec), RIGHT, tip)
@@ -960,11 +983,23 @@ class BookView(QWidget):
         menu.addAction("Start chapter over", lambda: self._play_selected(start_over=True))
         menu.addSeparator()
         menu.addAction("Abridge to target", self.abridge_selected)
-        menu.addAction("Match text to audio only", self.match_selected).setEnabled(
-            any(not self.book.store.no_audio(c) for c in sel))
-        menu.addAction("Match every chapter to the audio", self.match_all)
         if self.book.audio_files:
+            menu.addAction("Match text to audio only", self.match_selected).setEnabled(
+                any(not self.book.store.no_audio(c) for c in sel))
+            menu.addAction("Match every chapter to the audio", self.match_all)
             menu.addAction("Unmatched audio…", self.show_gaps)
+        else:
+            why_not = bridge_audio.unavailable()
+            full = menu.addAction(f"Narrate {self._n(sel)}", lambda: self.narrate_selected("full"))
+            full.setToolTip("Read the whole chapter aloud with the narrator voice")
+            full.setEnabled(not why_not)
+            abr = menu.addAction(f"Narrate {self._n(sel)}, abridged", lambda: self.narrate_selected("abridged"))
+            abr.setToolTip("Read only the kept text aloud, with the spoken bridges")
+            abr.setEnabled(not why_not and any(self.book.store.active(c) is not None for c in sel))
+            menu.addAction("Make audiobook…", self.narrate_dialog).setEnabled(not why_not)
+            prep = menu.addAction("Prepare for TTS…", self.prepare_tts)
+            prep.setToolTip("Check how the voice says Roman numerals, units, fractions and symbols in the "
+                            "chapters it narrates")
         speak = menu.addAction("Create TTS bridges", self.speak_selected)
         speak.setToolTip("Make (or remake) the spoken bridges with the bridge voice from Settings")
         why = bridge_audio.unavailable()
@@ -989,8 +1024,53 @@ class BookView(QWidget):
             mute = menu.addAction("No audio", lambda: self.set_no_audio(sel, not marked))
             mute.setCheckable(True)
             mute.setChecked(marked)
+        else:                       # no audiobook: AbridgeIt narrates it
+            from .narrate_dialog import choice
+            skipped = all(choice(self.book, c)[0] == "skip" for c in sel)
+            dont = menu.addAction("Don't narrate", lambda: self.set_skipped(sel, not skipped))
+            dont.setCheckable(True)
+            dont.setChecked(skipped)
+            dont.setToolTip("Leave these chapters out of the audiobook AbridgeIt makes (they can still be read)")
         menu.addAction(f"Delete {len(sel)} chapter(s)", self.delete_selected_chapters)
         menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    @staticmethod
+    def _n(chapters: list) -> str:
+        return "this chapter" if len(chapters) == 1 else f"{len(chapters)} chapters"
+
+    def set_skipped(self, chapters: list[Chapter], value: bool):
+        """Leave chapters out of the audiobook AbridgeIt narrates (or put them back)."""
+        from .narrate_dialog import set_choices
+        set_choices(self.book, chapters, "skip" if value else None)
+        self._load_chapters()
+        self.status.setText(f"{self._n(chapters).capitalize()} won't be narrated." if value else
+                            f"{self._n(chapters).capitalize()} will be narrated.")
+
+    def prepare_tts(self):
+        """Review how the voice says what it would read wrong: the book's spoken forms."""
+        if not self.book:
+            return
+        from .narrate_dialog import choice
+        from .prepare_dialog import PrepareDialog
+        chapters = [c for c in self.chapters if choice(self.book, c)[0] != "skip"]
+        if not chapters:
+            self.status.setText("No chapter is narrated: right-click → Don't narrate to change that.")
+            return
+        PrepareDialog(self.book, chapters, self).exec()
+
+    def narrate_selected(self, mode: str):
+        """Narrate the selected chapters now (abridged: those that are abridged)."""
+        if not self.book or self.thread:
+            return
+        why = bridge_audio.unavailable()
+        if why:
+            QMessageBox.information(self, "Narrate", why)
+            return
+        sel = self._selected_chapters()
+        if mode == "abridged":
+            sel = [c for c in sel if self.book.store.active(c) is not None]
+        if sel:
+            self._run(NarrateWorker(self.book, [(c, mode) for c in sel], Settings.load()))
 
     def set_no_audio(self, chapters: list[Chapter], value: bool):
         """Mark chapters as not narrated (or unmark them); their text and any timing are kept."""
@@ -1110,11 +1190,11 @@ class BookView(QWidget):
         return dlg.exec() == QDialog.Accepted and self.reextract(divide=True)
 
     def reextract(self, divide: bool | None = None) -> bool:
-        if not self.book or not self.book.epub:
+        if not self.book or not self.book.has_text:
             return False
         if not divide and self.chapters and QMessageBox.question(
                 self, "Re-extract chapters",
-                "Replace the chapter files with a fresh extraction from the EPUB?\n\n"
+                f"Replace the chapter files with a fresh extraction from the {self.book.source_name}?\n\n"
                 "The current chapter files (including any you edited), and the chapters' timing and "
                 "abridged versions, go to the Recycle Bin. Transcripts are kept, so matching the audio "
                 "again is quick.") != QMessageBox.Yes:
@@ -1137,6 +1217,8 @@ class BookView(QWidget):
         gone = []
         if b.epub and not b.linked_epub:
             gone.append("the EPUB in the book's folder")
+        if b.text_source and not b.linked_text:
+            gone.append("the text in the book's folder")
         if self.chapters:
             gone.append(f"the {len(self.chapters)} chapter files (including any you edited)")
         if any((b.store.root / "chapters").glob("*")):
@@ -1148,8 +1230,8 @@ class BookView(QWidget):
         if gone:
             text += ("\n\nThese go to the Recycle Bin:\n" + "\n".join(f"  • {x}" for x in gone)
                      + "\n\nYour places, targets and No audio marks are cleared too.")
-        if b.linked_epub:
-            text += "\n\nThe linked EPUB file itself is left where it is."
+        if b.linked_epub or b.linked_text:
+            text += f"\n\nThe linked {b.source_name or 'file'} itself is left where it is."
         if b.audio_files:
             text += "\n\nThe audiobook and its transcript stay, so matching again is quick."
         return QMessageBox.question(self, title, text) == QMessageBox.Yes
@@ -1157,10 +1239,14 @@ class BookView(QWidget):
     def replace_epub(self) -> bool:
         if not self.book:
             return False
-        had = self.book.epub or self.book.linked_epub
-        start = str(Path(self.book.linked_epub["path"]).parent) if self.book.linked_epub else ""
-        f, _ = QFileDialog.getOpenFileName(self, f"EPUB for {self.book.display_title}", start, "EPUB (*.epub)")
-        if not f or (had and not self._epub_goes("Replace EPUB", f"Use {Path(f).name} for this book instead?")):
+        b = self.book
+        had = b.epub or b.linked_epub or b.text_source or b.linked_text
+        link = b.linked_epub or b.linked_text
+        start = str(Path(link["path"]).parent) if link else ""
+        f, _ = QFileDialog.getOpenFileName(self, f"EPUB or text for {b.display_title}", start,
+                                           "Book text (*.epub *.txt *.md);;EPUB (*.epub);;Text (*.txt *.md)")
+        if not f or (had and not self._epub_goes(f"Replace {b.source_name or 'EPUB'}",
+                                                 f"Use {Path(f).name} for this book instead?")):
             return False
         error = ""
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -1173,13 +1259,14 @@ class BookView(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
         if error:
-            QMessageBox.warning(self, "EPUB not replaced", error)
+            QMessageBox.warning(self, "Not replaced", error)
         self.reload()
         self.changed.emit()
         return True
 
     def remove_epub(self) -> bool:
-        if not self.book or not self._epub_goes("Remove EPUB", "Remove this book's EPUB?"):
+        what = self.book.source_name if self.book else ""
+        if not self.book or not self._epub_goes(f"Remove {what or 'EPUB'}", f"Remove this book's {what or 'EPUB'}?"):
             return False
         try:
             self.book.remove_epub()

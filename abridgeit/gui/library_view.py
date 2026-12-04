@@ -79,9 +79,9 @@ class BookCard(QFrame):
         play.setIcon(icon("play", th.current().accent_text, 20))
         play.setIconSize(QSize(20, 20))
         play.setCursor(Qt.PointingHandCursor)
-        readable = bool(book.epub and book.chapters())
+        readable = bool(book.has_text and book.chapters())
         play.setEnabled(readable)
-        play.setToolTip("Nothing to read yet: the book has no chapters (add its EPUB)" if not readable else
+        play.setToolTip("Nothing to read yet: the book has no chapters (add its EPUB or text)" if not readable else
                         "Read & listen, carrying on where you left off" if self._playable() else
                         "Read the book, carrying on where you left off (its text isn't matched to the audio yet)" if book.audio_files else
                         "Read the book, carrying on where you left off")
@@ -151,14 +151,14 @@ class BookCard(QFrame):
         if b.author:
             bits.append(b.author)
         chapters = b.chapters()
-        if b.epub:
-            bits.append(f"{len(chapters)} chapters" if chapters else "EPUB")
+        if b.has_text:
+            bits.append(f"{len(chapters)} chapters" if chapters else b.source_name)
         else:
             bits.append(f'<span style="color:{t.warn}">no EPUB</span>')
         if b.audio_files:
             bits.append(" · ".join(x for x in (b.audio_summary(), b.length_text()) if x))
-        else:
-            bits.append(f'<span style="color:{t.warn}">no audiobook</span>')
+        else:               # with text, AbridgeIt can narrate it
+            bits.append(f'<span style="color:{t.muted if b.has_text else t.warn}">no audiobook</span>')
         if b.missing:
             bits.append(f'<span style="color:{t.warn}">⚠ {len(b.missing)} linked file(s) not found</span>')
         elif b.changed:

@@ -143,7 +143,7 @@ The player opens in its own window, which remembers its size; it can be as narro
 
 **Adding books:**
 
-- Drop EPUBs, M4Bs, MP3s or folders anywhere in the library. Each file is matched to an existing book by title and author, or gets a new book folder. Dropped files are linked by default (left where they are); Settings can switch this to moving or copying.
+- Drop EPUBs, M4Bs, MP3s, `.txt`/`.md` text or folders anywhere in the library. Each file is matched to an existing book by title and author, or gets a new book folder. Dropped files are linked by default (left where they are); Settings can switch this to moving or copying.
 - Drop a file on one book's card (or right-click the card) to add it to that book, the same way.
 - A book holds at most one EPUB and one audiobook.
 
@@ -169,10 +169,12 @@ Word highlighting and saved places follow the audio's own time, so they aren't a
 
 ## Books without an audiobook
 
-A book can be just an EPUB. It's abridged the same way (Claude picks the sentences and writes the bridges; there's no audio to match), and the player shows its text to read. **Make audiobook…** on the book page has AbridgeIt read it aloud:
+A book can be just an EPUB, or text: a `.txt`/`.md` file, or a folder of them (`textbook.py`). Text is split into chapters at `#` headings as NarrateIt split it (a `# Part` straight before a `## Chapter` makes one chapter; a file with no heading is one chapter named after the file; `Title:` and `Author:` lines at the top name the book, else a folder's name, as "Author - Title"). Its chapters are kept as Markdown, like an EPUB's; Book settings → Files can read them again, or replace or remove the text. It's abridged the same way (Claude picks the sentences and writes the bridges; there's no audio to match), and the player shows its text to read. **Make audiobook…** on the book page has AbridgeIt read it aloud:
 
 - Choose, per chapter (multi-select as in the export): **Abridged** narrates only the kept sentences and speaks the bridges; **Full** narrates every sentence, so both the full and the abridged chapter can be heard; **Skip**.
+- Contents, notes, bibliographies, indexes and other front and back matter are skipped unless you choose otherwise ("Skip (suggested)", and "not narrated" on the book page). Right-click chapters on the book page for **Narrate this chapter** (or several), **Narrate… abridged**, and **Don't narrate**.
 - The **narrator** voice reads the book (Settings → Voices → Narrator, or this book's own in Book settings → Voices), the bridge voice the bridges.
+- **Prepare for TTS…** (in Make audiobook, or right-click a chapter) lists what the voice says differently from how it's written: Roman numerals (Henry VIII → Henry the Eighth, World War II → World War Two), units (11 mm → 11 millimeters), fractions and symbols. Untick one to have it said as written, or double-click to change the words. Those are the book's *spoken forms* (`spoken_forms.py`, in its `state.json`): unlike NarrateIt, which rewrote the chapter files, the text stays as written in the reader and the export, the sentence timing stays exact, and narrating (or speaking the bridges) again re-speaks only the sentences that change.
 - Each sentence is spoken on its own and cached, then joined with a reader's pauses into `chapters/<chapter>/narration/narration.flac`, brought to an audiobook's loudness. AbridgeIt knows every sentence's time exactly, so follow-along, clicking a sentence, abridged playback and spoken bridges all work as with a real audiobook.
 - It takes about as long as the audio lasts on a laptop CPU (the Preface of Decoding Your Cat: 4.7 min of audio in 5.4 min). Stopping and starting again carries on, since spoken sentences are kept; re-narrating unchanged text takes seconds. Changing a chapter's voice re-speaks it.
 - After abridging a narrated chapter again, its new version plays exact stretches of the narration; narrate it again if it was narrated "Abridged" (the newly kept sentences need speaking).
@@ -277,6 +279,8 @@ Five tabs: **General** (library folder, how dropped files are handled, theme), *
 | `abridgeit/dictionary.py` | the Wiktionary (Kaikki) dictionary: download, build, lookup |
 | `abridgeit/bridge_words.py` | the words in a book's bridges that Kokoro guesses at, and the AI's fixes for them |
 | `abridgeit/pronounce.py` | saying a word with or without an IPA guide; each book's pronunciation dictionary |
+| `abridgeit/textbook.py` | books from `.txt`/`.md` text: split at headings, chapter files, front and back matter |
+| `abridgeit/spoken_forms.py` | a book's spoken forms: Prepare for TTS's choices of how the voice says what it would read wrong |
 | `abridgeit/dictionary_files.py` | the pronunciation dictionaries folder, and which voices use which dictionaries |
 | `abridgeit/gui/dictionaries_window.py` | the Dictionaries window (with `wordlist.py` and `dictpicker.py`), ported from NarrateIt |
 | `abridgeit/notes.py` | footnotes: found in EPUB pages, kept apart from the chapter's text |

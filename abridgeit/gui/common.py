@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QPushButton
 
 from ..audio import AUDIO_EXTS
 
-DROPPABLE = AUDIO_EXTS | {".epub"}
+DROPPABLE = AUDIO_EXTS | {".epub", ".txt", ".md", ".markdown"}
 
 
 class WindowMemory(QObject):

@@ -26,6 +26,35 @@ class NarrateRow:
     kept: int              # words in its active abridged version
     done: str              # "full", "abridged" or "" (already narrated)
     choice: str
+    why: str = ""          # skipped as a suggestion: why (front or back matter)
+
+
+def choice(book: Book, ch: Chapter, saved: dict | None = None) -> tuple[str, str]:
+    """How the chapter is narrated ("abridged", "full" or "skip") and why it's skipped if it's only a suggestion:
+    the choice last made for it, else abridged if it's abridged, else full; front and back matter (contents,
+    notes, index…) is skipped unless chosen."""
+    from ..textbook import apparatus_reason
+    store = book.store
+    if saved is None:
+        saved = store._state().get("narrate_choices", {})
+    has_version = store.active(ch) is not None
+    if ch.path.stem in saved:
+        c = saved[ch.path.stem]
+        return ("full" if c == "abridged" and not has_version else c), ""
+    why = apparatus_reason(ch.path)
+    if why:
+        return "skip", why
+    return ("abridged" if has_version else "full"), ""
+
+
+def set_choices(book: Book, chapters: list[Chapter], value: str | None) -> None:
+    """Remember how chapters are narrated; None: narrate them (abridged if they are)."""
+    store = book.store
+    state = store._state()
+    saved = state.setdefault("narrate_choices", {})
+    for ch in chapters:
+        saved[ch.path.stem] = value or ("abridged" if store.active(ch) is not None else "full")
+    store._save_state(state)
 
 
 def narrate_rows(book: Book) -> list[NarrateRow]:
@@ -35,11 +64,10 @@ def narrate_rows(book: Book) -> list[NarrateRow]:
     for ch in book.chapters():
         keep = store.active(ch)
         v = store.version(ch, keep) if keep is not None else None
-        default = "abridged" if v else "full"
-        choice = saved.get(ch.path.stem, default)
-        if choice == "abridged" and not v:
-            choice = "full"
-        rows.append(NarrateRow(ch, keep, ch.words(), v.words_kept if v else 0, narration.narrated(book, ch), choice))
+        c, why = choice(book, ch, saved)
+        row = NarrateRow(ch, keep, ch.words(), v.words_kept if v else 0, narration.narrated(book, ch), c)
+        row.why = why
+        rows.append(row)
     return rows
 
 
@@ -86,12 +114,16 @@ class NarrateDialog(QDialog):
         self.summary = QLabel()
         self.summary.setWordWrap(True)
         self.summary.setObjectName("Meta")
+        prepare = button("Prepare for TTS…", tip="Check how the voice says Roman numerals, units, fractions and "
+                         "symbols in the chosen chapters")
+        prepare.clicked.connect(self._prepare)
         start = button("Start narrating", accent=True)
         start.clicked.connect(self._start)
         cancel = button("Cancel")
         cancel.clicked.connect(self.reject)
         bottom = QHBoxLayout()
         bottom.addWidget(self.summary, 1)
+        bottom.addWidget(prepare)
         bottom.addWidget(cancel)
         bottom.addWidget(start)
 
@@ -113,6 +145,9 @@ class NarrateDialog(QDialog):
                      QTableWidgetItem(CHOICES[r.choice] + (f" ({r.keep}%)" if r.choice == "abridged" else ""))]
             items[2].setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             items[4].setForeground(accent if r.choice != "skip" else muted)
+            if r.why and r.choice == "skip":
+                items[4].setText("Skip (suggested)")
+                items[4].setToolTip(f"Probably not worth narrating: {r.why}. Choose Full or Abridged to narrate it.")
             for c, item in enumerate(items):
                 t.setItem(row, c, item)
         words = sum(r.kept if r.choice == "abridged" else r.words for r in self.rows if r.choice != "skip")
@@ -130,7 +165,7 @@ class NarrateDialog(QDialog):
             r = self.rows[row]
             if choice == "abridged" and r.keep is None:
                 continue
-            r.choice = choice
+            r.choice, r.why = choice, ""
         self._fill()
 
     def _menu(self, pos):
@@ -140,6 +175,12 @@ class NarrateDialog(QDialog):
         for choice, label in CHOICES.items():
             m.addAction(label, lambda c=choice: self._set(c))
         m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _prepare(self):
+        from .prepare_dialog import PrepareDialog
+        chapters = [r.chapter for r in self.rows if r.choice != "skip"]
+        if chapters:
+            PrepareDialog(self.book, chapters, self).exec()
 
     def _start(self):
         state = self.book.store._state()

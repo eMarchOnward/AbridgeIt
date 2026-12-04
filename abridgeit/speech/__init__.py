@@ -23,9 +23,10 @@ _PREPARE_VERSION = 1
 TEXT_VERSION = f"{_ENGINE_TEXT}.{_PREPARE_VERSION}"
 
 
-def speakable(text: str) -> str:
-    """The text as the voices say it: Prepare for TTS's suggestions, all of them accepted, then the
-    clean-up every book gets when it's read aloud (markdown, symbols, abbreviations)."""
+def speakable(text: str, forms: dict[str, str] | None = None) -> str:
+    """The text as the voices say it: Prepare for TTS's suggestions, all of them accepted unless forms says
+    otherwise (a book's spoken forms, prepare.prepared_line), then the clean-up every book gets when it's read
+    aloud (markdown, symbols, abbreviations)."""
     from .prepare import prepared_line
     from .text import clean_text
-    return clean_text(prepared_line(text))
+    return clean_text(prepared_line(text, forms))
