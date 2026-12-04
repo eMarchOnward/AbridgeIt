@@ -13,7 +13,7 @@ NarrateIt folder can be deleted.
 | `narrateit/prepare.py` | Prepare-for-TTS rules (Roman numerals, units, fractions, symbols) | `abridgeit/speech/prepare.py` |
 | `epub2tts_kokoro/settings.py` (`TtsSettings`), `model.py`, `credentials.py` | speech settings, API keys in Credential Manager | `abridgeit/speech/` |
 | `epub2tts_kokoro/render.py` | samples, M4B / per-chapter / single-file encoding with cover and chapter marks | samples → `abridgeit/speech/render.py`; encoding → `audiobook_export.py` |
-| `epub2tts_kokoro/jobs.py`, `gui/queue_window.py`, `gui/hub.py` | a conversion queue that survives a restart, and the Queue & Log window | `abridgeit/narration_queue.py`, `gui/queue_window.py` |
+| `epub2tts_kokoro/jobs.py`, `gui/queue_window.py`, `gui/hub.py` | a conversion queue that survives a restart, and the Queue & Log window | `abridgeit/narrate_queue.py`, `gui/queue_window.py` |
 | `gui/conversion_window.py` | named conversion settings, with Try it (play, phonemes, save sample) | AbridgeIt **Voices** window (below) |
 | `gui/dictionaries_window.py`, `wordlist.py`, `dictpicker.py` | Dictionaries window, word-by-word builder and editor, ordered picker | `abridgeit/gui/` as they are |
 | `gui/prepare_dialog.py` | Prepare for TTS review dialog | `abridgeit/gui/` (changed, see phase 4) |

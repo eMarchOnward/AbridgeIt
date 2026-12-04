@@ -53,6 +53,8 @@ class MainWindow(QMainWindow):
         self.export_summaries_btn = button("Export summaries…", tip="Several books' summaries, in the order you "
                                            "choose, as one EPUB and/or one audiobook")
         self.export_summaries_btn.clicked.connect(self.export_summaries)
+        self.queue_btn = button("Queue & Log", tip="Narration waiting, running and done, and its log")
+        self.queue_btn.clicked.connect(self.show_queue)
         add = button("Add books…", accent=True)
         add.clicked.connect(self.add_books_dialog)
         help_btn = button("?", tip="Keyboard & mouse (F1)")
@@ -66,7 +68,7 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(16, 10, 16, 10)
         hl.addLayout(brand)
         hl.addStretch(1)
-        for b in (refresh, open_root, self.export_summaries_btn, add, settings_btn, help_btn):
+        for b in (refresh, open_root, self.export_summaries_btn, self.queue_btn, add, settings_btn, help_btn):
             hl.addWidget(b)
 
         # pages
@@ -103,7 +105,23 @@ class MainWindow(QMainWindow):
         self.header = header
         self.setCentralWidget(central)
 
+        from .queue_window import hub
+        hub().changed.connect(self._queue_changed)
+        self._queue_changed()
         self.refresh()
+
+    def show_queue(self):
+        from .queue_window import open_window
+        open_window(self.settings)
+
+    def _queue_changed(self):
+        from .queue_window import hub
+        from ..narrate_queue import QUEUED, RUNNING
+        q = hub()
+        n = sum(j.status in (QUEUED, RUNNING) for j in q.queue.snapshot())
+        self.queue_btn.setText(f"Queue & Log ({n})" if n else "Queue & Log")
+        self.queue_btn.setToolTip(("Narrating now. " if q.running else f"{n} waiting: Start in Queue & Log. "
+                                   if n else "") + "Narration waiting, running and done, and its log")
 
     # ------------------------------------------------------------ library
     def refresh(self):
@@ -223,6 +241,20 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def closeEvent(self, e):
+        from .queue_window import hub
+        q = hub()
+        if q.running:
+            if QMessageBox.question(self, "Narrating", "AbridgeIt is narrating. Stop and quit? The queue is kept: "
+                                    "Start in Queue & Log carries on with the chapters not narrated yet."
+                                    ) != QMessageBox.Yes:
+                e.ignore()
+                return
+            q.stop()
+            q.wait(15)
+        from . import dictionaries_window, queue_window, voices_window
+        for tool in (queue_window, voices_window, dictionaries_window):     # else they'd keep AbridgeIt open
+            if tool._window is not None:
+                tool._window.close()
         if self.player and self.player.isVisible():
             self.player.close()
         if self.summary and self.summary.isVisible():

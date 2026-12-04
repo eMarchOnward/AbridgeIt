@@ -150,50 +150,6 @@ class GapWorker(QObject):
             self.finished.emit(f"Looking failed.\n\n{type(exc).__name__}: {exc}", False)
 
 
-class NarrateWorker(QObject):
-    """Narrates chapters with the narrator voice (and speaks the bridges of abridged ones)."""
-    progress = Signal(str, float)
-    finished = Signal(str, bool)
-
-    def __init__(self, book: Book, jobs: list[tuple[Chapter, str]], settings: Settings):
-        super().__init__()
-        self.book, self.jobs, self.settings = book, jobs, settings
-        self._stop = False
-
-    def stop(self):
-        self._stop = True
-
-    def run(self):
-        from .. import narration
-        done, problems = 0, []
-        n = len(self.jobs)
-        for i, (ch, mode) in enumerate(self.jobs):
-            if self._stop:
-                break
-
-            def progress(msg, frac, i=i, ch=ch):
-                self.progress.emit(f"[{i + 1}/{n}] {ch.title}: {msg}", (i + frac) / n)
-
-            try:
-                narration.narrate_chapter(self.book, ch, mode, self.settings, progress, lambda: self._stop)
-                keep = self.book.store.active(ch)
-                if mode == "abridged" or keep is not None:
-                    v = self.book.store.version(ch, keep) if keep is not None else None
-                    if v is not None and v.bridges:
-                        progress("Speaking the bridges…", 0.98)
-                        bridge_audio.generate(self.book, ch, keep, self.settings, lambda *_: None,
-                                              lambda: self._stop)
-                done += 1
-            except Stopped:
-                break
-            except Exception as exc:
-                problems.append(f"{ch.title}: {type(exc).__name__}: {exc}")
-        msg = f"Narrated {done} of {n} chapter(s)." + (" Stopped: start again to carry on." if self._stop else "")
-        if problems:
-            msg += "\n\n" + "\n".join(problems)
-        self.finished.emit(msg, done > 0)
-
-
 class ProposeWorker(QObject):
     progress = Signal(str, float)
     finished = Signal(str, bool)
@@ -560,6 +516,11 @@ class BookView(QWidget):
         self.thread: QThread | None = None
         self.worker: AbridgeWorker | None = None
         self.setAcceptDrops(True)
+        from .queue_window import hub
+        q = hub()
+        q.chapter_done.connect(self._queue_chapter_done)
+        q.progress.connect(self._queue_progress)
+        q.job_done.connect(self._queue_job_done)
 
         # title row
         back = button("← Library")
@@ -884,7 +845,10 @@ class BookView(QWidget):
         chapter is until it's matched to the text)."""
         store, muted = self.book.store, self.palette().placeholderText()
         skipped = {}                # stem: why ("chosen", or why it's suggested)
+        queued: set[str] = set()    # waiting on the narration queue
         if not self.book.audio_files:
+            from .queue_window import hub
+            queued = set(hub().queue.waiting_for(self.book.folder))
             from .narrate_dialog import choice
             saved = store._state().get("narrate_choices", {})
             for ch in self.chapters:
@@ -900,6 +864,9 @@ class BookView(QWidget):
             if store.no_audio(ch):
                 item = _ro_item("no audio", RIGHT, "Marked as not narrated: it isn't looked for in the audiobook, "
                                 "and can be read and abridged as text. Right-click → No audio to unmark it.")
+                item.setForeground(muted)
+            elif not self.book.audio_files and not sec and ch.path.stem in queued:
+                item = _ro_item("queued", RIGHT, "Waiting on the narration queue (Queue & Log in the library)")
                 item.setForeground(muted)
             elif not self.book.audio_files and not sec and skipped.get(ch.path.stem):
                 item = _ro_item("not narrated", RIGHT, "Left out of the audiobook AbridgeIt makes"
@@ -1060,7 +1027,7 @@ class BookView(QWidget):
 
     def narrate_selected(self, mode: str):
         """Narrate the selected chapters now (abridged: those that are abridged)."""
-        if not self.book or self.thread:
+        if not self.book:
             return
         why = bridge_audio.unavailable()
         if why:
@@ -1070,7 +1037,7 @@ class BookView(QWidget):
         if mode == "abridged":
             sel = [c for c in sel if self.book.store.active(c) is not None]
         if sel:
-            self._run(NarrateWorker(self.book, [(c, mode) for c in sel], Settings.load()))
+            self._queue([(c, mode) for c in sel], Settings.load())
 
     def set_no_audio(self, chapters: list[Chapter], value: bool):
         """Mark chapters as not narrated (or unmark them); their text and any timing are kept."""
@@ -1320,7 +1287,7 @@ class BookView(QWidget):
         self._run(AbridgeWorker(self.book, sel, keeps, Settings.load(), speak_only))
 
     def narrate_dialog(self):
-        if not self.book or self.thread:
+        if not self.book:
             return
         from .. import bridge_audio as ba
         why = ba.unavailable()
@@ -1331,7 +1298,44 @@ class BookView(QWidget):
         s = Settings.load()
         dlg = NarrateDialog(self.book, s, self)
         if dlg.exec() == QDialog.Accepted and dlg.chosen():
-            self._run(NarrateWorker(self.book, dlg.chosen(), s))
+            self._queue(dlg.chosen(), s)
+
+    def _queue(self, jobs: list[tuple[Chapter, str]], settings: Settings) -> bool:
+        """Put chapters on the narration queue (after saying the price, for a voice that charges) and start it."""
+        from .. import narrate_queue as nq
+        from .queue_window import hub
+        cost = nq.estimate(self.book, jobs, settings)
+        if cost and QMessageBox.question(self, "Paid voice",
+                                         nq.price_text(*cost) + "\n\nQueue it?") != QMessageBox.Yes:
+            return False
+        q = hub()
+        job, new = q.add(self.book, jobs)
+        q.start()
+        n = len(jobs)
+        what = f"“{jobs[0][0].title}”" if n == 1 else f"{n} chapters"
+        self.status.setText(f"{what} queued for narrating (Queue & Log in the library shows it)."
+                            if q.running or q.queue.pending() else f"{what} queued.")
+        self._load_chapters()
+        return True
+
+    def _mine(self, folder: str) -> bool:
+        return self.book is not None and Path(folder) == self.book.folder
+
+    def _queue_progress(self, folder: str, msg: str, frac: float):
+        if self._mine(folder) and not self.thread:
+            self.status.setText(f"Narrating {msg}")
+            self.bar.setValue(int(frac * 100))
+            self.bar.show()
+
+    def _queue_chapter_done(self, folder: str, stem: str):
+        if self._mine(folder):
+            self._load_chapters()
+
+    def _queue_job_done(self, folder: str):
+        if self._mine(folder) and not self.thread:
+            self.bar.hide()
+            self.status.setText("Narration finished (Queue & Log has the details).")
+            self.reload()
 
     def match_all(self):
         """Find every chapter in the audiobook (and time its sentences), so each shows its real length
