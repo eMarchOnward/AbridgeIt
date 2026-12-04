@@ -41,7 +41,61 @@ def test_apply_reply_and_prompt():
     assert "American English" in p and "Gurgeh — “Gurgeh plays.” — now: ɡˈɜɹɡɛ" in p
 
 
-def test_supported():
+def test_any_voice_can_have_its_words_fixed():
     assert bw.supported({"engine": "onnx", "phonemizer": "misaki"}) == ""
-    assert "Kokoro" in bw.supported({"engine": "edge"}) and bw.supported({"engine": "google-chirp"})
-    assert "espeak" in bw.supported({"engine": "onnx", "phonemizer": "espeak"})
+    assert bw.supported({"engine": "edge"}) == ""                  # Misaki's word list tells what it'd guess at
+    assert bw.phoneme_voice({"engine": "onnx"}) and not bw.phoneme_voice({"engine": "edge"})
+    assert bw.british({"engine": "edge", "edge_voice": "en-GB-SoniaNeural"})
+    assert not bw.british({"engine": "edge", "edge_voice": "en-US-AvaNeural", "voice": "bf_emma"})
+    assert bw.role("bridges") == "bridge" and bw.role("chapters") == bw.role("summary") == "narrator"
+
+
+def test_a_voice_without_phonemes_is_asked_about_by_spelling():
+    book = NS(display_title="The Ancestor's Tale", author="Richard Dawkins", epub=None, title="", folder=NS(name="x"))
+    words = [bw.Word("Tiktaalik", 3, "Tiktaalik crawled.")]
+    p = bw.prompt(book, words, True, "Microsoft Edge", "chapters")
+    assert "British English,\nMicrosoft Edge" in p and "from the text of the book" in p
+    assert "now:" not in p and "reading it from its spelling would likely say wrong" in p
+
+
+def test_many_words_are_asked_about_in_batches(monkeypatch):
+    import abridgeit.planner as planner
+    from abridgeit import voices
+    asked = []
+
+    def ask_claude(text, model, purpose, chapter, log):
+        names = [line.split(" — ")[0] for line in text.split("WORDS\n", 1)[1].splitlines() if line]
+        asked.append(names)
+        return '{"fixes": [{"word": "%s", "ipa": "x", "respelling": "X"}]}' % names[0]
+    monkeypatch.setattr(planner, "ask_claude", ask_claude)
+    monkeypatch.setattr(voices, "profile", lambda *a, **k: {"engine": "edge"})
+    book = NS(display_title="T", author="A", epub=None, title="", folder=NS(name="x"), store=NS(log_usage=None))
+    words = [bw.Word(f"Word{i}", 1, "s") for i in range(bw.BATCH * 2 + 5)]
+    settings = NS(chapter_model=lambda: "m")
+    fixed = bw.ask(book, words, settings, source="chapters")
+    assert [len(a) for a in asked] == [bw.BATCH, bw.BATCH, 5]
+    assert [w.word for w in fixed] == ["Word0", f"Word{bw.BATCH}", f"Word{bw.BATCH * 2}"]
+    asked.clear()
+    assert bw.ask(book, words, settings, source="chapters", should_stop=lambda: True) == [] and not asked
+
+
+def test_words_from_chapter_text_skip_what_a_dictionary_has(tmp_path):
+    from abridgeit.library import Book, import_paths
+    from abridgeit.settings import Settings
+    from test_library import make_epub
+    root = tmp_path / "lib"
+    root.mkdir()
+    import_paths(root, [make_epub(tmp_path / "book.epub")], "copy")
+    book = Book.load(next(root.iterdir()))
+    ch = book.chapters()[1]
+    ch.path.write_text(ch.path.read_text(encoding="utf-8") + "\n\nQuorvanthe met Zorblax. Quorvanthe swam.\n",
+                       encoding="utf-8")
+    s = Settings(narrator_voice={"engine": "edge"})
+    assert any("Quorvanthe met Zorblax." in t for t in bw.chapter_texts(book, [ch]))
+    words = bw.unknown(book, s, source="chapters", chapters=[ch])
+    assert [(w.word, w.count) for w in words[:2]] == [("Quorvanthe", 2), ("Zorblax", 1)]
+    assert words[0].now == ""                                     # Edge: nothing to show
+    shared = tmp_path / "shared.txt"
+    shared.write_text("Zorblax = ZOR blaks\n", encoding="utf-8")
+    assert "Zorblax" not in [w.word for w in bw.unknown(book, s, source="chapters", chapters=[ch], also=[str(shared)])]
+    assert bw.chapters_narrated(book, [ch]) == []                 # not narrated yet

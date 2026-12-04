@@ -53,7 +53,7 @@ class MainWindow(QMainWindow):
         self.export_summaries_btn = button("Export summaries…", tip="Several books' summaries, in the order you "
                                            "choose, as one EPUB and/or one audiobook")
         self.export_summaries_btn.clicked.connect(self.export_summaries)
-        self.queue_btn = button("Queue & Log", tip="Narration waiting, running and done, and its log")
+        self.queue_btn = button("Queue && Log", tip="Narration waiting, running and done, and its log")
         self.queue_btn.clicked.connect(self.show_queue)
         add = button("Add books…", accent=True)
         add.clicked.connect(self.add_books_dialog)
@@ -120,7 +120,7 @@ class MainWindow(QMainWindow):
         from ..narrate_queue import QUEUED, RUNNING
         q = hub()
         n = sum(j.status in (QUEUED, RUNNING) for j in q.queue.snapshot())
-        self.queue_btn.setText(f"Queue & Log ({n})" if n else "Queue & Log")
+        self.queue_btn.setText(f"Queue && Log ({n})" if n else "Queue && Log")
         self.queue_btn.setToolTip(("Narrating now. " if q.running else f"{n} waiting: Start in Queue & Log. "
                                    if n else "") + "Narration waiting, running and done, and its log")
 

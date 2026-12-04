@@ -1241,7 +1241,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
                 f"Read {'the recap' if self.fiction else 'the brief' if self.brief else 'the explanations'} aloud with {who}?" + (f" (It's narrated by {was} now.)" if was else "")
                 + f"\n\nAbout {speech} minutes of speech and up to {work} minutes of work on this computer. It costs "
                 f"nothing.{kept} Excerpts play from the audiobook.\n\nTo change the voice: Book settings → "
-                "Voices → Narrator.") == QMessageBox.Yes:
+                f"Voices → {'Summary' if self.book.audio_files else 'Narrate / Summary'}.") == QMessageBox.Yes:
             self.narrate_requested.emit(self.book, self.items)
 
     def _stop_narrating(self):

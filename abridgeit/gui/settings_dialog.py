@@ -435,9 +435,9 @@ class SettingsDialog(QDialog):
 
         narr = QWidget()
         nl = QVBoxLayout(narr)
-        nl.addWidget(_note("Reads a book's own text when AbridgeIt makes the audiobook for a book without "
-                           "one (Make audiobook on the book page). A book can use its own voice: Book settings → "
-                           "Voices."))
+        nl.addWidget(_note("The narrator: reads a book's own text when AbridgeIt makes the audiobook for a book "
+                           "without one (Make audiobook on the book page), and every book's summary (✦ Summary). "
+                           "A book can use its own voice: Book settings → Voices."))
         nl.addWidget(self.editors["narrator"])
         nl.addStretch(1)
 
@@ -456,7 +456,8 @@ class SettingsDialog(QDialog):
         self.auto.setChecked(s.tts_auto)
         bridge = QWidget()
         bl = QVBoxLayout(bridge)
-        bl.addWidget(_note("Reads the bridge summaries, so they sound apart from the book. Changes apply to "
+        bl.addWidget(_note("The bridge voice: reads the bridges, the short summaries that stand in for what an "
+                           "abridged chapter leaves out, so they sound apart from the book. Changes apply to "
                            "bridges spoken from now on; to re-voice chapters, select them on the book page, "
                            "right-click, Create TTS bridges."))
         bl.addWidget(self.editors["bridge"])
@@ -466,8 +467,8 @@ class SettingsDialog(QDialog):
         bl.addStretch(1)
 
         inner = QTabWidget()
-        inner.addTab(narr, "Narrator")
-        inner.addTab(bridge, "Bridges")
+        inner.addTab(narr, "Narrate / Summary")
+        inner.addTab(bridge, "Abridge")
         inner.addTab(self._speech_tab(), "Kokoro && dictionaries")
         w = QWidget()
         QVBoxLayout(w).addWidget(inner)

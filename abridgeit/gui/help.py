@@ -148,7 +148,7 @@ still work everywhere, but right-click a dictionary → <b>Convert Phonemes to S
 <h3>Which dictionaries are used</h3>
 <p>The narrator and the bridges each have a list of dictionaries, in order of priority (Settings → Voices),
 and a book can have its own (Book settings → Voices). A word's entry in the dictionary nearest the top wins.
-A book's <code>pronunciation.txt</code> (from <b>Fix pronunciations</b>) always comes first. The
+A book's <code>pronunciation.txt</code> (from <b>Pronunciations…</b> on the book page) always comes first. The
 <b>Dictionaries</b> window marks the ones in use: N1, N2… the narrator's, B1, B2… the bridges'.</p>
 <h3>Making a dictionary</h3>
 <p>In the <b>Dictionaries</b> window (Settings → Voices → Kokoro &amp; dictionaries, or <b>Dictionaries…</b>
@@ -240,8 +240,9 @@ sentences that change.</p>
 <li><b>No Kokoro model.</b> Download <code>kokoro-v1.0.onnx</code> and <code>voices-v1.0.bin</code> from the
 <a href="https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0">kokoro-onnx releases</a>
 into the <code>models</code> folder, or choose them in Settings → Voices → Kokoro &amp; dictionaries.</li>
-<li><b>A word is mispronounced.</b> Add it to a <a href="#dictionary">dictionary</a>; for bridges,
-<b>Fix pronunciations</b> on the book page finds the words Kokoro guesses at.</li>
+<li><b>A word is mispronounced.</b> Add it to a <a href="#dictionary">dictionary</a>;
+<b>Pronunciations…</b> on the book page finds the words the voice guesses at in the bridges, chapters or
+summary, and has the AI fix them.</li>
 <li><b>An odd pause.</b> Usually stray punctuation, or the sentence and clause pauses.</li>
 <li><b>Sound quality.</b> Kokoro makes 24 kHz mono; a higher bitrate won't improve on the model.</li>
 <li><b>Errors</b> are in the log (Queue &amp; Log). Fix the problem and <b>Retry</b>: what's spoken is

@@ -66,21 +66,26 @@ def remove(book: Book, word: str) -> None:
         dictionary_tools().remove_entry(str(p), word)
 
 
-def _profile(book: Book, settings, word: str, ipa: str | None, role: str | None = None) -> tuple[dict, Path | None]:
-    """The book's voice profile; with an IPA guide, a one-line dictionary for the word goes first."""
+def _profile(book: Book, settings, word: str, ipa: str | None, role: str | None = None,
+             respelling: str = "") -> tuple[dict, Path | None]:
+    """The book's voice profile; with an IPA guide, a one-line dictionary for the word goes first (with the
+    respelling, for voices that can't take phonemes)."""
     p = voices.profile(book, settings, role or role_for(book))
     if ipa is None:
         return p, None
     tmp = Path(tempfile.gettempdir()) / "abridgeit_word_guide.txt"
-    tmp.write_text(f"{word} = /{ipa.strip().strip('/[]')}/\n", encoding="utf-8")
+    tmp.write_text(entry(word, ipa, respelling) + "\n", encoding="utf-8")
     return {**p, "dictionaries": [str(tmp)] + list(p.get("dictionaries") or [])}, tmp
 
 
-def guided_speaker(book: Book, settings, guides: dict[str, str], role: str | None = None):
-    """The book's voice, following IPA guides {word: ipa} ahead of its dictionaries: one voice for many words."""
+def guided_speaker(book: Book, settings, guides: dict, role: str | None = None):
+    """The book's voice, following guides {word: ipa or (ipa, respelling)} ahead of its dictionaries: one voice
+    for many words."""
     p = voices.profile(book, settings, role or role_for(book))
     tmp = Path(tempfile.gettempdir()) / "abridgeit_word_guides.txt"
-    tmp.write_text("".join(entry(w, ipa) + "\n" for w, ipa in guides.items() if ipa.strip()), encoding="utf-8")
+    pairs = {w: (g, "") if isinstance(g, str) else tuple(g) for w, g in guides.items()}
+    tmp.write_text("".join(entry(w, ipa, sp) + "\n" for w, (ipa, sp) in pairs.items() if ipa.strip()),
+                   encoding="utf-8")
     return _speaker(settings, {**p, "dictionaries": [str(tmp)] + list(p.get("dictionaries") or [])})
 
 
@@ -95,9 +100,9 @@ def phonemes(book: Book, settings, word: str, ipa: str | None = None) -> str:
 
 
 def speak_word(book: Book, settings, word: str, ipa: str | None = None, role: str | None = None,
-               text: str | None = None) -> np.ndarray:
+               text: str | None = None, respelling: str = "") -> np.ndarray:
     """The word said by the book's voice (role: "bridge" or "narrator"; None: role_for), on its own or,
-    given text, in that sentence."""
-    profile, _ = _profile(book, settings, word, ipa, role)
+    given text, in that sentence. With an IPA guide, voices that can't take phonemes follow the respelling."""
+    profile, _ = _profile(book, settings, word, ipa, role, respelling)
     from .bridge_audio import speakable
     return np.asarray(_speaker(settings, profile).speak(speakable(text or word)), dtype=np.float32)

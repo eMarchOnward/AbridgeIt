@@ -16,7 +16,8 @@ from __future__ import annotations
 import hashlib
 import json
 
-ROLES = {"bridge": "Bridges", "narrator": "Narrator"}     # in the order the Voices tabs show them
+ROLES = {"bridge": "Bridges", "narrator": "Narrator"}     # the roles' names (their tabs: Abridge, Narrate / Summary)
+TABS = {"bridge": "Abridge", "narrator": "Narrate / Summary"}
 PROFILE_FIELDS = ("conversion", "engine", "voice", "blend_voice", "blend_amount", "edge_voice", "speed",
                   "sentence_pause", "clause_pause", "paragraph_pause", "phonemizer", "dictionaries",
                   "paragraphs", "piece_chars")
