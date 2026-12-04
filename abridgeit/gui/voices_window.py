@@ -933,7 +933,7 @@ class VoicesWindow(QWidget):
             return
         if not self._ready(tts):
             return
-        folder = QFileDialog.getExistingDirectory(self, "Save the sample in", self.settings.samples_folder)
+        folder = QFileDialog.getExistingDirectory(self, "Save the sample in", self.settings.samples_base())
         if not folder:
             return
         self.settings.samples_folder = folder

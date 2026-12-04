@@ -123,7 +123,7 @@ class SummariesDialog(QDialog):
         self.name = QLineEdit(f"Summaries {time.strftime('%Y-%m-%d')}")
         self.name.textChanged.connect(lambda _: self._summarize())
         library = Path(settings.root_folder) if settings.root_folder else Path.home()
-        base = Path(settings.audiobook_dir) if settings.audiobook_dir else library.parent
+        base = settings.audiobook_base(library.parent)
         self.where = QLineEdit(str(base))
         self.where.textChanged.connect(lambda _: self._summarize())
         self.library = library

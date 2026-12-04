@@ -1331,7 +1331,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
                 self._narrate()
             return
         name = re.sub(r'[<>:"/\\|?*]+', "", self.book.display_title) + f" - {what}.m4b"
-        start = Path(self.settings.audiobook_dir) if self.settings.audiobook_dir else self.book.folder.parent
+        start = self.settings.audiobook_base(self.book.folder.parent)
         path, _ = QFileDialog.getSaveFileName(self, "Export as audiobook", str(start / name), "Audiobook (*.m4b)")
         if not path:
             return

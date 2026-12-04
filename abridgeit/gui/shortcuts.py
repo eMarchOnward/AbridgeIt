@@ -1,10 +1,11 @@
-"""The Keyboard & mouse sheet (F1 anywhere, or ? in the player): every key and click, by window."""
+"""Help (F1 anywhere, or ? in the player): the Keyboard & mouse sheet, every key and click by window; and
+Narrating & voices, the guide that came from NarrateIt (help.py)."""
 from __future__ import annotations
 
 from html import escape
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QTextBrowser, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QTabWidget, QTextBrowser, QVBoxLayout
 
 from . import hotkeys
 from . import theme as th
@@ -95,15 +96,22 @@ class ShortcutsDialog(QDialog):
 
     def __init__(self, settings, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Keyboard & mouse")
-        view = QTextBrowser()
-        view.setHtml(html(settings))
+        from . import help as guide
+        self.setWindowTitle("Help")
+        keys = QTextBrowser()
+        keys.setHtml(html(settings))
+        self.guide = QTextBrowser()
+        self.guide.setOpenExternalLinks(True)
+        self.guide.setHtml(guide.html(settings.theme))
+        self.tabs = QTabWidget()
+        self.tabs.addTab(keys, "Keyboard && mouse")
+        self.tabs.addTab(self.guide, "Narrating && voices")
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.close)
         lay = QVBoxLayout(self)
-        lay.addWidget(view, 1)
+        lay.addWidget(self.tabs, 1)
         lay.addWidget(buttons)
-        self.resize(620, 720)
+        self.resize(760, 760)
 
     @classmethod
     def show_for(cls, settings, parent=None):

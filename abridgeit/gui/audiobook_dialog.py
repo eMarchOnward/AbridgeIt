@@ -138,7 +138,7 @@ class AudiobookDialog(QDialog):
 
         # not in the library: every folder there is a book, and a book folder's audio is the book's
         library = Path(settings.root_folder) if settings.root_folder else book.folder.parent
-        base = Path(settings.audiobook_dir) if settings.audiobook_dir else library.parent
+        base = settings.audiobook_base(library.parent)
         self.library = library
         self.kind = QComboBox()
         for k, label in ax.KINDS.items():

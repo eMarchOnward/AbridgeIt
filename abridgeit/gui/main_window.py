@@ -30,7 +30,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("AbridgeIt")
         self.setMinimumWidth(520)
         self.memory = WindowMemory(self, settings, "main_geometry", (1100, 760))
-        # F1 anywhere in the app (library, book page, player, dialogs): the Keyboard & mouse sheet
+        # F1 anywhere in the app (library, book page, player, dialogs): Help, opening on the Keyboard & mouse sheet
         from PySide6.QtGui import QKeySequence, QShortcut
         self._help = QShortcut(QKeySequence(Qt.Key_F1), self, context=Qt.ApplicationShortcut)
         self._help.activated.connect(self.show_shortcuts)
@@ -57,7 +57,7 @@ class MainWindow(QMainWindow):
         self.queue_btn.clicked.connect(self.show_queue)
         add = button("Add books…", accent=True)
         add.clicked.connect(self.add_books_dialog)
-        help_btn = button("?", tip="Keyboard & mouse (F1)")
+        help_btn = button("?", tip="Help: keyboard & mouse, narrating & voices (F1)")
         help_btn.clicked.connect(self.show_shortcuts)
         settings_btn = button("Settings", accent=True)
         settings_btn.clicked.connect(self.edit_settings)

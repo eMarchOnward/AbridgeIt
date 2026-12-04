@@ -1,4 +1,4 @@
-"""The Settings dialog: General, Playback, Skip silences, AI and Voices (text-to-speech) tabs."""
+"""The Settings dialog: General, Playback, Skip silences, AI, Voices (text-to-speech) and Accounts tabs."""
 from __future__ import annotations
 
 import os
@@ -6,7 +6,7 @@ import threading
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QSpinBox, QTabWidget, QVBoxLayout,
+                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox, QTabWidget, QVBoxLayout,
                                QWidget)
 
 from .. import ai, bridge_audio, styles, voices
@@ -14,6 +14,19 @@ from ..settings import Settings
 from . import theme as th
 from .common import button
 from .voice_editor import VoiceEditor
+
+MODELS_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0"
+GOOGLE_KEYS_URL = "https://console.cloud.google.com/apis/credentials"
+
+
+def onnx_providers() -> list[str]:
+    """ONNX Runtime's execution providers on this computer (not Azure's, which runs remotely)."""
+    try:
+        import onnxruntime
+        skip = ("AzureExecutionProvider", "CPUExecutionProvider")      # remote; and the default
+        return [p for p in onnxruntime.get_available_providers() if p not in skip]
+    except Exception:  # noqa: BLE001 - not installed, or a broken build: just the default
+        return []
 
 def _note(text: str) -> QLabel:
     lbl = QLabel(text)
@@ -108,6 +121,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._playback_tab(), "Playback")
         tabs.addTab(self._ai_tab(), "AI")
         tabs.addTab(self._voices_tab(), "Voices")
+        tabs.addTab(self._accounts_tab(), "Accounts")
         from .skip_silences import AppSkipTab
         self.skip_tab = AppSkipTab(settings)
         tabs.insertTab(2, self.skip_tab, "Skip silences")
@@ -145,8 +159,14 @@ class SettingsDialog(QDialog):
         dict_row.addWidget(dict_btn)
         self.dict_pause = QCheckBox("Pause playback while a word's definition is open")
         self.dict_pause.setChecked(s.dict_pause)
+        self.outputs = QLineEdit(s.outputs_folder)
+        self.outputs.setPlaceholderText("(the folder the last audiobook was exported to)")
         form = QFormLayout()
         form.addRow("Library folder", root_row)
+        form.addRow("Outputs folder", self._browse_row(self.outputs, folder=True))
+        form.addRow("", _note("Exported audiobooks are saved here by default, each in a folder (or file) of its "
+                              "own; voice samples in its “samples” folder. Not inside the library folder, where "
+                              "every folder is a book."))
         form.addRow("Files you drop in", self.mode)
         form.addRow("Theme", self.theme)
         form.addRow("Dictionary", dict_row)
@@ -164,6 +184,23 @@ class SettingsDialog(QDialog):
         self._dict_dlg.show()
         self._dict_dlg.raise_()
         self._dict_dlg.activateWindow()
+
+    def _browse_row(self, field: QLineEdit, filter_str: str = "", folder: bool = False) -> QHBoxLayout:
+        b = button("Browse…")
+
+        def browse():
+            start = field.text().strip() or field.placeholderText().strip("()") or os.path.expanduser("~")
+            if folder:
+                chosen = QFileDialog.getExistingDirectory(self, "Choose a folder", start)
+            else:
+                chosen, _ = QFileDialog.getOpenFileName(self, "Choose a file", start, filter_str)
+            if chosen:
+                field.setText(os.path.normpath(chosen))
+        b.clicked.connect(browse)
+        row = QHBoxLayout()
+        row.addWidget(field, 1)
+        row.addWidget(b)
+        return row
 
     def _browse_root(self):
         folder = QFileDialog.getExistingDirectory(self, "Library folder", self.root.text())
@@ -431,9 +468,132 @@ class SettingsDialog(QDialog):
         inner = QTabWidget()
         inner.addTab(narr, "Narrator")
         inner.addTab(bridge, "Bridges")
+        inner.addTab(self._speech_tab(), "Kokoro && dictionaries")
         w = QWidget()
         QVBoxLayout(w).addWidget(inner)
         return w
+
+    def _speech_tab(self) -> QWidget:
+        """The Kokoro model files and ONNX Runtime provider, and the dictionaries folder."""
+        s = self.settings
+        default_model, default_voices = bridge_audio.model_files(Settings())
+        self.tts_model = QLineEdit(s.tts_model_path)
+        self.tts_model.setPlaceholderText(f"({default_model or 'models folder not found'})")
+        self.tts_voices = QLineEdit(s.tts_voices_path)
+        self.tts_voices.setPlaceholderText(f"({default_voices or 'models folder not found'})")
+        self.tts_provider = QComboBox()
+        self.tts_provider.addItem("Default (CPU)", "")
+        for p in onnx_providers():
+            self.tts_provider.addItem(p.replace("ExecutionProvider", ""), p)
+        if s.tts_provider and self.tts_provider.findData(s.tts_provider) < 0:
+            self.tts_provider.addItem(s.tts_provider.replace("ExecutionProvider", "") + " (not available)",
+                                      s.tts_provider)
+        self.tts_provider.setCurrentIndex(max(0, self.tts_provider.findData(s.tts_provider)))
+        self.tts_provider.setToolTip("ONNX Runtime execution provider for Kokoro (CPU, CUDA, DirectML…)")
+        from .. import dictionary_files
+        self.dict_folder = QLineEdit(s.dictionaries_folder)
+        self._dict_folder_before = s.dictionaries_folder
+        self.dict_folder.setPlaceholderText(f"({dictionary_files.folder(s) or 'not chosen'})")
+        named = button("Named voices…", tip="Make, rename and change named voices, and try them")
+        named.clicked.connect(self._named_voices)
+        dicts = button("Dictionaries…", tip="The pronunciation dictionaries: build entries, check word lists, "
+                       "combine and edit them")
+        dicts.clicked.connect(self._dictionaries)
+        provider_row = QHBoxLayout()
+        provider_row.addWidget(self.tts_provider)
+        provider_row.addStretch(1)
+        windows = QHBoxLayout()
+        windows.addWidget(named)
+        windows.addWidget(dicts)
+        windows.addStretch(1)
+        form = QFormLayout()
+        form.addRow("Kokoro model", self._browse_row(self.tts_model, "ONNX model (*.onnx)"))
+        form.addRow("Voices file", self._browse_row(self.tts_voices, "Voices (*.bin *.npz)"))
+        form.addRow("", _note(f'Empty: the files in AbridgeIt\'s <code>models</code> folder. Download both from '
+                              f'<a href="{MODELS_URL}">kokoro-onnx\'s releases</a>; the smaller '
+                              '<code>kokoro-v1.0.int8.onnx</code> is faster but sounds a little worse.'))
+        form.addRow("Provider", provider_row)
+        form.addRow("", _note("Default runs Kokoro on the CPU. GPU providers appear only with a GPU build of ONNX "
+                              "Runtime (such as onnxruntime-directml)."))
+        form.addRow("Dictionaries folder", self._browse_row(self.dict_folder, folder=True))
+        form.addRow("", _note("Pronunciation dictionaries (.txt) live here. Empty: NarrateIt's, while it has one."))
+        form.addRow("", windows)
+        page = _page(form)
+        for lbl in page.findChildren(QLabel):
+            lbl.setOpenExternalLinks(True)
+        return page
+
+    def _named_voices(self):
+        from .voices_window import open_window
+        open_window(self.settings)
+
+    def _dictionaries(self):
+        from .dictionaries_window import open_window
+        open_window(self.settings)
+
+    # ------------------------------------------------------------ Accounts
+    def _accounts_tab(self) -> QWidget:
+        from ..speech import credentials
+        try:
+            key = credentials.get("google")
+        except Exception:  # noqa: BLE001 - no keyring: the field is just empty
+            key = ""
+        self._google_before = key
+        self.google_key = QLineEdit(key)
+        self.google_key.setEchoMode(QLineEdit.Password)
+        self.google_key.setPlaceholderText("(none)")
+        self.google_key.setMinimumWidth(300)
+        show = button("Show", tip="Show or hide the key")
+        show.setCheckable(True)
+        show.toggled.connect(lambda on: self.google_key.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        test = button("Test", tip="Ask Google for its voice list with this key (free)")
+        test.clicked.connect(self._test_google)
+        self.google_result = _note("")
+        row = QHBoxLayout()
+        row.addWidget(self.google_key, 1)
+        row.addWidget(show)
+        row.addWidget(test)
+        form = QFormLayout()
+        form.addRow("Google API key", row)
+        form.addRow("", self.google_result)
+        env = credentials.from_environment("google")
+        form.addRow("", _note(
+            "For the Google Chirp 3 HD and Gemini TTS voices. Make a key in a Google Cloud project with the Cloud "
+            f'Text-to-Speech API enabled (<a href="{GOOGLE_KEYS_URL}">APIs &amp; Services → Credentials</a>), and '
+            "restrict it to that API. The key is kept in Windows Credential Manager, not in AbridgeIt's settings "
+            "files; one NarrateIt kept is used too."
+            + (" <b>GOOGLE_API_KEY is set in the environment, and that wins over the key here.</b>" if env else "")))
+        form.addRow("", _note("The key for an AI other than Claude is on the AI tab."))
+        page = _page(form)
+        for lbl in page.findChildren(QLabel):
+            lbl.setOpenExternalLinks(True)
+        return page
+
+    def _test_google(self):
+        from PySide6.QtWidgets import QApplication
+        from ..speech.engines.google import check_key
+        key = self.google_key.text().strip()
+        if not key:
+            self.google_result.setText("Paste a key first.")
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self.google_result.setText(check_key(key))
+        except Exception as e:  # noqa: BLE001 - shown, whatever it is
+            self.google_result.setText(f"<b>That didn't work.</b> {e}")
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _save_google_key(self):
+        from ..speech import credentials
+        key = self.google_key.text().strip()
+        if key == self._google_before or credentials.from_environment("google"):
+            return
+        try:
+            credentials.store("google", key)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Couldn't save the key",
+                                f"The Google API key couldn't be saved in Credential Manager: {e}")
 
     def done(self, r):
         for e in getattr(self, "editors", {}).values():
@@ -448,6 +608,13 @@ class SettingsDialog(QDialog):
     def apply(self):
         s = self.settings
         s.root_folder = self.root.text().strip()
+        s.outputs_folder = self.outputs.text().strip()
+        s.tts_model_path = self.tts_model.text().strip()
+        s.tts_voices_path = self.tts_voices.text().strip()
+        s.tts_provider = self.tts_provider.currentData() or ""
+        if self.dict_folder.text().strip() != self._dict_folder_before:   # (the Dictionaries window may change it)
+            s.dictionaries_folder = self.dict_folder.text().strip()
+        self._save_google_key()
         s.import_mode = self.mode.currentData()
         s.dict_pause = self.dict_pause.isChecked()
         s.theme = self.theme.currentText()

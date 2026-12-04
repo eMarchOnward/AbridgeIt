@@ -58,6 +58,7 @@ class Settings:
     tts_engine: str = "onnx"        # "onnx" or "torch" (Kokoro), "edge" (Microsoft, online)
     tts_model_path: str = ""        # "" = AbridgeIt's models folder
     tts_voices_path: str = ""
+    tts_provider: str = ""          # ONNX Runtime execution provider for Kokoro ("" = default, the CPU)
     tts_voice: str = "af_heart"
     tts_blend_voice: str = ""       # second voice mixed in ("" = none)
     tts_blend_amount: int = 0       # percent of the second voice
@@ -96,6 +97,7 @@ class Settings:
     try_text: str = "How shall we know the past, and how date it?"   # Named voices → Try it
     sample_format: str = "wav"      # Named voices → Save sample
     samples_folder: str = ""        # where samples were last saved
+    outputs_folder: str = ""        # exported audiobooks go here by default ("" = where the last one went)
 
     @classmethod
     def load(cls) -> "Settings":
@@ -116,6 +118,19 @@ class Settings:
         if s.theme == "dark":       # the first scaffolding's only theme; Sand is the default now
             s.theme = "Sand"
         return s
+
+    def audiobook_base(self, fallback: Path) -> Path:
+        """Where an exported audiobook goes by default: the outputs folder, else where the last one went."""
+        for f in (self.outputs_folder, self.audiobook_dir):
+            if f and Path(f).is_dir():
+                return Path(f)
+        return Path(self.audiobook_dir) if self.audiobook_dir else fallback
+
+    def samples_base(self) -> str:
+        """Where a voice sample is saved by default: where the last one went, else <outputs>/samples."""
+        if self.samples_folder or not self.outputs_folder:
+            return self.samples_folder
+        return str(Path(self.outputs_folder) / "samples")
 
     def chapter_model(self) -> str:
         """The model for chapter plans and summaries, with the chosen AI."""

@@ -178,7 +178,7 @@ class PlayerView(ReadingOptions, QWidget):
         for w in (self.mode_abr, self.mode_full, self.version_box):
             rb.addWidget(w)
         rb.addStretch(1)
-        help_btn = button("?", flat=True, tip="Keyboard & mouse (F1)")
+        help_btn = button("?", flat=True, tip="Help: keyboard & mouse, narrating & voices (F1)")
         help_btn.clicked.connect(self._shortcuts)
         self.find_btn = button("", flat=True, tip="Find in this chapter (Ctrl+F)")
         self.find_btn.clicked.connect(lambda: self.find.toggle())
