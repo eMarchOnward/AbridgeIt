@@ -150,6 +150,7 @@ Each phase leaves the app working and the tests passing.
   - its dictionaries, left-out chapters and output folder.
 - It copies the `.txt` chapters as the book's chapters, so edits made in NarrateIt are kept.
 - Books already in AbridgeIt (`same_book`) are skipped. Finished audiobooks are left where they are.
+- Done differently: the EPUB a NarrateIt book came from isn't linked (AbridgeIt reads an EPUB in preference to text, which would lose NarrateIt's edits); the report names it. NarrateIt's app settings come too (outputs and dictionaries folders, default dictionaries, named voices as AbridgeIt's own voices.json), where AbridgeIt has none.
 
 **9. Cut over.**
 - `grep` finds no `epub2tts_kokoro` or `narrateit` imports.

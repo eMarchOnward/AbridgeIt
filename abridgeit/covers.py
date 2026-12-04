@@ -4,6 +4,7 @@ Where a cover comes from, in order:
   1. a picture embedded in the audiobook (M4B/M4A cover art, MP3 APIC, FLAC picture…)
   2. an image file next to the audiobook: cover/folder/front.jpg, else the largest image there
   3. the EPUB's cover image
+  4. cover.jpg/png in the book's own folder (as NarrateIt kept it, for a book from text)
 
 The thumbnail is audio/abridgeit/cover.jpg. A note of what was looked at (cover.json) means the
 search runs again only when the book's files change.
@@ -51,7 +52,16 @@ def _signature(book: Book) -> str:
             parts += sorted(p.name for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS)
         except OSError:
             pass
+    parts += [p.name for p in _own_covers(book)]
     return "|".join(parts)
+
+
+def _own_covers(book: Book) -> list[Path]:
+    try:
+        return sorted(p for p in book.folder.iterdir()
+                      if p.is_file() and p.suffix.lower() in IMAGE_EXTS and p.stem.lower() in ("cover", "folder"))
+    except OSError:
+        return []
 
 
 def _find(book: Book, thumb: Path) -> str | None:
@@ -67,6 +77,9 @@ def _find(book: Book, thumb: Path) -> str | None:
         data = epub_cover(book.epub)
         if data and _thumbnail(["-i", "-"], thumb, data):
             return f"cover of {book.epub.name}"
+    for img in _own_covers(book):
+        if _thumbnail(["-i", str(img)], thumb):
+            return str(img)
     return None
 
 

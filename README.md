@@ -181,6 +181,8 @@ A book can be just an EPUB, or text: a `.txt`/`.md` file, or a folder of them (`
 - It takes about as long as the audio lasts on a laptop CPU (the Preface of Decoding Your Cat: 4.7 min of audio in 5.4 min). Stopping and starting again carries on, since spoken sentences are kept; re-narrating unchanged text takes seconds. Changing a chapter's voice re-speaks it.
 - After abridging a narrated chapter again, its new version plays exact stretches of the narration; narrate it again if it was narrated "Abridged" (the newly kept sentences need speaking).
 
+**Import NarrateIt library…** (in the library header, shown while NarrateIt has books or settings AbridgeIt hasn't taken; `narrateit_import.py`) brings NarrateIt over once. Each book in NarrateIt's library folder becomes an AbridgeIt book made from its chapter text, copied into the book's `text` folder so edits made in NarrateIt are kept, with its cover. Its conversion settings become the book's narrator voice (a book's own settings become a named voice called after the book), with its dictionaries, unless they're the same as AbridgeIt's narrator. Chapters it left out are Don't narrate, and front or back matter it narrated is still narrated. A custom output folder becomes the book's, where Export audiobook saves it. An EPUB it came from isn't linked, since AbridgeIt would read the EPUB instead of the edited text (Book settings → Files → Replace… switches). Books AbridgeIt has already are skipped, finished audiobooks are left where they are, and NarrateIt's files aren't changed. NarrateIt's settings come too, where AbridgeIt has none: the outputs and dictionaries folders, its default dictionaries (as the narrator's), and the named voices, saved as AbridgeIt's own `voices.json` so they outlive NarrateIt's settings. (Its Kokoro model paths only if AbridgeIt's `models` folder has none, since they're usually inside NarrateIt's program folder.)
+
 ## Spoken bridges
 
 Each bridge can be spoken by a text-to-speech voice, so an abridged chapter plays straight through: narrator, then a short summary in the bridge voice, then the narrator again.
@@ -285,6 +287,7 @@ Five tabs: **General** (library folder, how dropped files are handled, theme), *
 | `abridgeit/media_overlay.py` | synced audio in the export: sentence spans, SMIL timing files, embedded audio |
 | `abridgeit/audiobook_export.py` | abridged audiobook export: one file per chapter, cut and joined without re-encoding, bridges encoded to match |
 | `abridgeit/narration.py` | AbridgeIt's own audiobook: narrating chapters sentence by sentence, with exact times |
+| `abridgeit/narrateit_import.py` | Import NarrateIt library: its books, voices, dictionaries and settings |
 | `abridgeit/narrate_queue.py` | the narration queue: jobs saved across restarts, run on one background thread; the price of a paid voice |
 | `abridgeit/gui/queue_window.py` | Queue & Log: the queue's window, and the app's one runner of it (`hub()`) |
 | `abridgeit/voices.py` | voice profiles (narrator, bridges), app-wide and per book |

@@ -98,6 +98,7 @@ class Book:
     voices: dict = field(default_factory=dict)   # per-book voice overrides by role (voices.py)
     divided: bool = False                # its chapters were divided further than the EPUB's contents (divide.py)
     added: float = 0                     # when the book was imported (epoch seconds)
+    output_folder: str = ""              # where its exported audiobook goes ("" = Settings' outputs folder)
     epub: Path | None = None
     audio_files: list[Path] = field(default_factory=list)
     linked_epub: dict | None = None      # {"path", "size", "mtime"}: an EPUB left where it was
@@ -138,6 +139,7 @@ class Book:
             book.voices = meta.get("voices") or {}
             book.divided = bool(meta.get("divided"))
             book.added = float(meta.get("added") or 0)
+            book.output_folder = str(meta.get("output_folder") or "")
             links = meta.get("links") or {}
             book.linked_epub = links.get("epub")
             book.linked_audio = list(links.get("audio") or [])
@@ -328,6 +330,7 @@ class Book:
                         "for_listening": self.for_listening,
                         "default_keep": self.default_keep, "voices": self.voices, "added": self.added,
                         "divided": self.divided,
+                        **({"output_folder": self.output_folder} if self.output_folder else {}),
                         "links": {"epub": self.linked_epub, "audio": self.linked_audio,
                                   "text": self.linked_text}}, indent=2,
                        ensure_ascii=False),

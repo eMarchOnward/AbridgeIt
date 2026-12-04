@@ -164,6 +164,9 @@ class AudiobookDialog(QDialog):
         kind_row.addStretch(1)
         self._name = sanitize_filename(f"{book.display_title} (Abridged)")
         self._base = base
+        if book.output_folder:              # the book's own (as NarrateIt had it): its audiobook goes there
+            own = Path(book.output_folder)
+            self._base, self._name = own.parent, own.name
         self.path = QLineEdit()
         browse = button("Browse…")
         browse.clicked.connect(self._browse)
