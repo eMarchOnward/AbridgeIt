@@ -10,6 +10,10 @@ Only what isn't already in the book's format is encoded to match it: spoken brid
 speech), and chapters AbridgeIt narrated. A book whose audio is something else (FLAC, Opus,
 mixed formats…) is exported as AAC in M4A files.
 
+What's written (KINDS): one file per chapter, as above; or the chapters joined into one file, again without
+re-encoding; or an M4B with chapter marks, which an MP3 book is encoded to (AAC). A book AbridgeIt narrated
+(no audiobook of its own) is written as AAC at the chosen bitrate.
+
 HE-AAC (common in Audible books) needs the FDK encoder, which ffmpeg builds leave out: with
 fdkaac.exe in vendor/fdkaac (or on the PATH), bridges are encoded as HE-AAC and joined only if
 their stream settings (the AudioSpecificConfig) match the book's. Otherwise, or without fdkaac, a
@@ -34,6 +38,9 @@ from .store import Alignment, Segment, Version
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 JOIN_GAP = 0.05          # stretches of one file closer than this play on as one cut
 CHOICES = {"abridged": "Abridged", "full": "Full", "omit": "Leave out"}
+KINDS = {"chapters": "One file per chapter", "single": "One file", "m4b": "M4B with chapter marks"}
+BITRATES = [0, 48, 64, 96, 128, 160, 192]     # kbit/s for what's encoded; 0: automatic
+NARRATED_BITRATE = 64                         # automatic, for a narrated book (a mono voice)
 FDKAAC = Path(__file__).resolve().parents[1] / "vendor" / "fdkaac" / "fdkaac.exe"
 HE_PROFILES = {"HE-AAC": 5, "HE-AACv2": 29}        # fdkaac's -p (audio object type)
 
@@ -120,8 +127,19 @@ def fdkaac() -> Path | None:
     return Path(found) if found else None
 
 
-def target_format(book: Book, cache: dict[Path, Format | None]) -> tuple[Format, str]:
-    """The format the chapters are written in, and a note if the book's audio can't be kept as it is."""
+def has_audio(book: Book) -> bool:
+    """An audiobook, or chapters AbridgeIt narrated: something to export."""
+    if book.audio_files:
+        return True
+    store = book.store
+    return any(store.alignment(ch) is not None for ch in book.chapters())
+
+
+def target_format(book: Book, cache: dict[Path, Format | None], bitrate: int = 0) -> tuple[Format, str]:
+    """The format the chapters are written in, and a note if the book's audio can't be kept as it is.
+    bitrate (kbit/s, 0 = automatic): for a book AbridgeIt narrated, which is all encoded."""
+    if not book.audio_files:            # narrated: Kokoro's 24 kHz mono, as AAC
+        return Format("aac", 24000, 1, (bitrate or NARRATED_BITRATE) * 1000, "LC"), ""
     fmts = [_probe(p, cache) for p in book.audio_files]
     known = [f for f in fmts if f is not None]
     if not known:
@@ -373,20 +391,31 @@ def file_name(n: int, total: int, ch: Chapter, ext: str) -> str:
     return sanitize_filename(f"{n:0{width}d} {ch.title}") + ext
 
 
+def out_ext(kind: str, fmt: Format) -> str:
+    """The file extension of a single-file export ("" for one file per chapter)."""
+    return ".m4b" if kind == "m4b" else fmt.ext if kind == "single" else ""
+
+
 def export(book: Book, rows: list[Row], folder: Path, bridges: bool = True, progress: Progress = lambda *_: None,
-           should_stop: Callable[[], bool] = lambda: False) -> Report:
-    """Write the chosen chapters into `folder`, one file each, numbered in book order."""
-    report = Report(folder)
+           should_stop: Callable[[], bool] = lambda: False, kind: str = "chapters", bitrate: int = 0) -> Report:
+    """Write the chosen chapters into `folder`, one file each, numbered in book order. kind "single" or "m4b":
+    `folder` is the file to write instead (its extension is out_ext's). bitrate: kbit/s for what's encoded
+    (0 = automatic)."""
+    report = Report(folder if kind == "chapters" else folder.parent)
     cache: dict[Path, Format | None] = {}
-    fmt, report.format_note = target_format(book, cache)
+    fmt, report.format_note = target_format(book, cache, bitrate)
     chosen = [r for r in rows if r.choice in ("abridged", "full") and r.has_audio]
     if not chosen:
         raise ValueError("No chapters with audio are chosen.")
-    folder.mkdir(parents=True, exist_ok=True)
-    album = f"{book.display_title} (Abridged)"
+    report.folder.mkdir(parents=True, exist_ok=True)
+    album = f"{book.display_title} (Abridged)" if any(r.choice == "abridged" for r in chosen) else book.display_title
     with tempfile.TemporaryDirectory(prefix="abridgeit-audiobook-") as tmp_name:
         tmp = Path(tmp_name)
+        if kind != "chapters":
+            single, folder = folder, tmp / "chapters"
+            folder.mkdir()
         cover = _cover(book, tmp)
+        titles: list[str] = []           # each written file's chapter title
         he_settings: dict = {}           # fdkaac's channels and bitrate that matched the book, once found
         n_out = 0
         for n, row in enumerate(chosen, start=1):
@@ -433,10 +462,61 @@ def export(book: Book, rows: list[Row], folder: Path, bridges: bool = True, prog
             _ff([*args, str(partial)], f"Couldn't join {ch.title}")
             partial.replace(dest)
             report.files.append(dest)
+            titles.append(ch.title)
             report.seconds += _duration(dest)
             if row.choice == "abridged" and row.keep is not None:
                 report.abridged += 1
             else:
                 report.full += 1
+        if kind != "chapters" and report.files:
+            progress("Joining the chapters into one file…", 0.99)
+            dest = single.with_suffix(out_ext(kind, fmt))
+            _join(book, report.files, titles, dest, kind, fmt, cover, album, bitrate, tmp)
+            report.files = [dest]
     progress("Done.", 1.0)
     return report
+
+
+def _ffmeta(value: str) -> str:
+    import re
+    return re.sub(r"([=;#\\\n])", r"\\\1", value)
+
+
+def _join(book: Book, files: list[Path], titles: list[str], dest: Path, kind: str, fmt: Format, cover: Path | None, album: str,
+          bitrate: int, tmp: Path) -> None:
+    """The chapter files as one file: copied as they are when they're all one format, else encoded as AAC; an
+    M4B gets a chapter mark at each chapter, named with its title."""
+    fmts = [probe(f) for f in files]
+    same = all(f is not None and _same(f, fmts[0]) for f in fmts)
+    encode = not same or (kind == "m4b" and fmt.codec != "aac")
+    listing = tmp / "join.txt"
+    listing.write_text("".join(f"file '{f.as_posix()}'\n" for f in files), encoding="utf-8")
+    meta = [";FFMETADATA1", f"title={_ffmeta(album)}", f"album={_ffmeta(album)}", "genre=Audiobook"]
+    if book.author:
+        meta += [f"artist={_ffmeta(book.author)}", f"album_artist={_ffmeta(book.author)}"]
+    if kind == "m4b":
+        start = 0
+        for f, title in zip(files, titles):
+            end = start + round(_duration(f) * 1000)
+            meta += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={start}", f"END={end}", f"title={_ffmeta(title)}"]
+            start = end
+    metafile = tmp / "join_meta.txt"
+    metafile.write_text("\n".join(meta) + "\n", encoding="utf-8")
+    args = ["-f", "concat", "-safe", "0", "-i", str(listing), "-i", str(metafile)]
+    if cover:
+        args += ["-i", str(cover), "-map", "0:a", "-map", "2:v", "-c:v", "copy", "-disposition:v:0", "attached_pic"]
+    else:
+        args += ["-map", "0:a"]
+    args += ["-map_metadata", "1", "-map_chapters", "1" if kind == "m4b" else "-1"]
+    if encode:
+        rate = bitrate or max(64, min(128, round(fmt.bitrate / 1000)))
+        args += ["-c:a", "aac", "-b:a", f"{rate}k"]
+    else:
+        args += ["-c:a", "copy"]
+    if kind == "m4b" or fmt.codec == "aac":
+        args += ["-f", "mp4", "-movflags", "+faststart"]
+    elif fmt.codec == "mp3":
+        args += ["-id3v2_version", "3"]
+    partial = dest.with_name(dest.stem + ".part" + dest.suffix)
+    _ff([*args, str(partial)], f"Couldn't make {dest.name}")
+    partial.replace(dest)

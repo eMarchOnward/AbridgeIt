@@ -1,12 +1,12 @@
 """Export audiobook: choose, per chapter, the abridged version, the full chapter, or leaving it out, and write
-one audio file per chapter in the audiobook's own format."""
+one audio file per chapter in the audiobook's own format, one file, or an M4B with chapter marks."""
 from __future__ import annotations
 
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QMenu, QMessageBox, QProgressBar, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
@@ -27,9 +27,10 @@ class _Worker(QObject):
     finished = Signal(object, str)          # report (None if only speaking), error ("stopped" if stopped)
 
     def __init__(self, book: Book, rows, folder: Path | None, bridges: bool, speak: list[int],
-                 settings: Settings):
+                 settings: Settings, kind: str = "chapters", bitrate: int = 0):
         super().__init__()
         self.book, self.rows, self.folder, self.bridges = book, rows, folder, bridges
+        self.kind, self.bitrate = kind, bitrate
         self.speak, self.settings = speak, settings
         self.problems: list[str] = []
         self.stop = False
@@ -55,7 +56,8 @@ class _Worker(QObject):
                 self.finished.emit(None, "")
                 return
             report = ax.export(self.book, self.rows, self.folder, self.bridges,
-                               lambda m, f: self.progress.emit(m, share + (1 - share) * f), lambda: self.stop)
+                               lambda m, f: self.progress.emit(m, share + (1 - share) * f), lambda: self.stop,
+                               self.kind, self.bitrate)
             self.finished.emit(report, "")
         except Stopped:
             self.finished.emit(None, "stopped")
@@ -74,10 +76,11 @@ class AudiobookDialog(QDialog):
         self.info = {}                            # row -> (abridged seconds, bridges, spoken seconds, all spoken)
         self._load_info()
 
-        intro = QLabel("Choose what each chapter becomes: one audio file per chapter, numbered in book order. "
-                       "The audiobook's own audio is copied, not re-encoded (an M4B's chapters become M4A files); "
-                       "only spoken bridges are encoded to match it. Select several rows (Shift/Ctrl-click, "
-                       "Ctrl+A) and pick a choice for all of them.")
+        intro = QLabel(("Choose what each chapter becomes. The audiobook's own audio is copied, not re-encoded "
+                        "(an M4B's chapters become M4A files); only spoken bridges are encoded to match it. "
+                        if book.audio_files else
+                        "The chapters AbridgeIt narrated can be exported; others show as No audio. ")
+                       + "Select several rows (Shift/Ctrl-click, Ctrl+A) and pick a choice for all of them.")
         intro.setWordWrap(True)
         intro.setObjectName("DropHint")
 
@@ -127,7 +130,7 @@ class AudiobookDialog(QDialog):
         self.summary = QLabel()
         self.summary.setObjectName("Meta")
         self.summary.setWordWrap(True)
-        _fmt, note = ax.target_format(book, {})
+        self._fmt, note = ax.target_format(book, {})
         self.format_note = QLabel(note)
         self.format_note.setObjectName("DropHint")
         self.format_note.setWordWrap(True)
@@ -137,13 +140,41 @@ class AudiobookDialog(QDialog):
         library = Path(settings.root_folder) if settings.root_folder else book.folder.parent
         base = Path(settings.audiobook_dir) if settings.audiobook_dir else library.parent
         self.library = library
-        self.path = QLineEdit(str(base / sanitize_filename(f"{book.display_title} (Abridged)")))
+        self.kind = QComboBox()
+        for k, label in ax.KINDS.items():
+            self.kind.addItem(label, k)
+        self.kind.setCurrentIndex(max(0, self.kind.findData(settings.audiobook_kind)))
+        self.kind.setToolTip("One file per chapter, numbered in book order; the chapters joined into one file; or "
+                             "an M4B audiobook with a chapter mark at each chapter (an MP3 book is encoded as AAC)")
+        self.bitrate = QComboBox()
+        for b in ax.BITRATES:
+            self.bitrate.addItem("Automatic" if not b else f"{b} kbit/s", b)
+        self.bitrate.setCurrentIndex(max(0, self.bitrate.findData(settings.audiobook_bitrate)))
+        self.bitrate.setToolTip(
+            "For what has to be encoded: narration by AbridgeIt (automatic: "
+            f"{ax.NARRATED_BITRATE} kbit/s, plenty for one voice), and an MP3 audiobook made into an M4B "
+            "(automatic: its own bitrate). Bridges in a book's own audio always match it.")
+        kind_row = QHBoxLayout()
+        kind_row.addWidget(QLabel("Make"))
+        kind_row.addWidget(self.kind)
+        kind_row.addSpacing(16)
+        self.bitrate_label = QLabel("Bitrate")
+        kind_row.addWidget(self.bitrate_label)
+        kind_row.addWidget(self.bitrate)
+        kind_row.addStretch(1)
+        self._name = sanitize_filename(f"{book.display_title} (Abridged)")
+        self._base = base
+        self.path = QLineEdit()
         browse = button("Browse…")
         browse.clicked.connect(self._browse)
         path_row = QHBoxLayout()
-        path_row.addWidget(QLabel("Save in folder"))
+        self.path_label = QLabel()
+        path_row.addWidget(self.path_label)
         path_row.addWidget(self.path, 1)
         path_row.addWidget(browse)
+        self.kind.currentIndexChanged.connect(self._kind_changed)
+        self.bitrate.currentIndexChanged.connect(lambda *_: self._kind_changed())
+        self._kind_changed()
 
         self.status = QLabel()
         self.status.setObjectName("Meta")
@@ -170,6 +201,7 @@ class AudiobookDialog(QDialog):
         layout.addWidget(self.warn_box)
         layout.addWidget(self.format_note)
         layout.addWidget(self.summary)
+        layout.addLayout(kind_row)
         layout.addLayout(path_row)
         layout.addLayout(bottom)
         self.resize(760, 640)
@@ -276,10 +308,32 @@ class AudiobookDialog(QDialog):
             m.addAction(label, lambda c=choice: self._set(c))
         m.exec(self.table.viewport().mapToGlobal(pos))
 
+    def _ext(self) -> str:
+        fmt = ax.target_format(self.book, {}, self.bitrate.currentData())[0] if not self.book.audio_files else self._fmt
+        return ax.out_ext(self.kind.currentData(), fmt)
+
+    def _kind_changed(self, *_):
+        """The path is a folder for one file per chapter, else a file with the kind's extension."""
+        kind = self.kind.currentData()
+        current = Path(self.path.text().strip()) if self.path.text().strip() else self._base / self._name
+        stem = current.stem if current.suffix.lower() in (".m4b", ".m4a", ".mp3") else current.name
+        self.path.setText(str(current.with_name(stem + self._ext())))
+        self.path_label.setText("Save in folder" if kind == "chapters" else "Save as")
+        encodes = not self.book.audio_files or (kind == "m4b" and self._fmt.codec != "aac")
+        self.bitrate.setEnabled(encodes)
+        self.bitrate_label.setEnabled(encodes)
+
     def _browse(self):
-        f = QFileDialog.getExistingDirectory(self, "Folder for the audiobook", str(Path(self.path.text()).parent))
-        if f:
-            self.path.setText(str(Path(f) / Path(self.path.text()).name))
+        current = Path(self.path.text())
+        if self.kind.currentData() == "chapters":
+            f = QFileDialog.getExistingDirectory(self, "Folder for the audiobook", str(current.parent))
+            if f:
+                self.path.setText(str(Path(f) / current.name))
+        else:
+            ext = self._ext()
+            f, _ = QFileDialog.getSaveFileName(self, "Save the audiobook", str(current), f"Audio (*{ext})")
+            if f:
+                self.path.setText(str(Path(f).with_suffix(ext)))
 
     # ------------------------------------------------------------ export
     def _export(self):
@@ -295,9 +349,13 @@ class AudiobookDialog(QDialog):
         if not any(r.choice in ("abridged", "full") and r.has_audio for r in self.rows):
             self.status.setText("Choose at least one chapter.")
             return
-        if folder.is_dir() and any(folder.iterdir()) and QMessageBox.question(
+        kind = self.kind.currentData()
+        if kind == "chapters" and folder.is_dir() and any(folder.iterdir()) and QMessageBox.question(
                 self, "Export audiobook", f"{folder.name} already has files in it. Files with the same names are "
                 "replaced; others are left. Go on?") != QMessageBox.Yes:
+            return
+        if kind != "chapters" and folder.exists() and QMessageBox.question(
+                self, "Export audiobook", f"{folder.name} already exists. Replace it?") != QMessageBox.Yes:
             return
         speak = self._unspoken() if self.bridges.isChecked() else []
         if speak:
@@ -322,6 +380,8 @@ class AudiobookDialog(QDialog):
         ax.save_choices(self.book, self.rows)
         self.settings.audiobook_dir = str(folder.parent)
         self.settings.audiobook_bridges = self.bridges.isChecked()
+        self.settings.audiobook_kind = kind
+        self.settings.audiobook_bitrate = self.bitrate.currentData()
         self.settings.save()
         self._start(folder, speak)
 
@@ -334,7 +394,8 @@ class AudiobookDialog(QDialog):
         self.close_btn.setText("Stop")
         self.bar.setValue(0)
         self.bar.show()
-        self.worker = _Worker(self.book, self.rows, folder, self.bridges.isChecked(), speak, Settings.load())
+        self.worker = _Worker(self.book, self.rows, folder, self.bridges.isChecked(), speak, Settings.load(),
+                              self.kind.currentData(), self.bitrate.currentData())
         self.thread = QThread(self)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
@@ -372,10 +433,12 @@ class AudiobookDialog(QDialog):
         if report is None:
             self.status.setText(("Some bridges couldn't be spoken." if problems else "Bridges spoken.") + unspoken)
             return
-        msg = (f"Saved {len(report.files)} file(s) in {report.folder.name}: {report.abridged} abridged, "
-               f"{report.full} full · {format_duration(report.seconds)}. The audiobook's audio was copied as "
-               f"it is ({report.copied} cuts)")
-        msg += f"; {report.encoded} part(s) encoded to match it (bridges, narration)." if report.encoded else "."
+        saved = (f"Saved {report.files[0].name}" if len(report.files) == 1 and self.kind.currentData() != "chapters"
+                 else f"Saved {len(report.files)} file(s) in {report.folder.name}")
+        msg = f"{saved}: {report.abridged} abridged, {report.full} full · {format_duration(report.seconds)}."
+        if self.book.audio_files:
+            msg = msg[:-1] + f". The audiobook's audio was copied as it is ({report.copied} cuts)"
+            msg += f"; {report.encoded} part(s) encoded to match it (bridges, narration)." if report.encoded else "."
         if report.reencoded:
             msg += f" {report.reencoded} chapter(s) with bridges were re-encoded as standard AAC."
         if report.format_note:

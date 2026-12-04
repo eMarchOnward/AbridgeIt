@@ -303,7 +303,7 @@ class MainWindow(QMainWindow):
         export.setEnabled(book.epub is not None)
         export_audio = menu.addAction("Export audiobook…",
                                       lambda: (self.open_book(book), self.book_view.audiobook_dialog()))
-        export_audio.setEnabled(bool(book.audio_files))
+        export_audio.setEnabled(bool(book.audio_files) or bool(book.chapters()))   # narrated chapters too
         propose = menu.addAction("Propose targets…", lambda: (self.open_book(book), self.book_view.propose_dialog()))
         propose.setEnabled(bool(book.chapters()))
         menu.addAction("Skip silences…", lambda: (self.open_book(book), self.book_view.settings_dialog("Playback")))

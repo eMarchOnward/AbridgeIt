@@ -605,7 +605,7 @@ class BookView(QWidget):
         self.export_btn = button("Export EPUB…", tip="Save an EPUB with abridged, full or left-out chapters")
         self.export_btn.clicked.connect(self.export_dialog)
         self.export_audio_btn = button("Export audiobook…", tip="Save the audiobook with abridged, full or left-out "
-                                       "chapters, one file per chapter, without re-encoding it")
+                                       "chapters: a file per chapter, one file, or an M4B with chapter marks")
         self.export_audio_btn.clicked.connect(self.audiobook_dialog)
         top.addWidget(self.export_btn, 0, Qt.AlignTop)
         top.addWidget(self.export_audio_btn, 0, Qt.AlignTop)
@@ -1126,11 +1126,13 @@ class BookView(QWidget):
     def audiobook_dialog(self):
         if not self.book:
             return
-        if not self.book.audio_files:
-            self.status.setText("This book has no audiobook to export.")
+        from .. import audiobook_export
+        if not audiobook_export.has_audio(self.book):
+            self.status.setText("This book has no audiobook to export: Make audiobook… narrates it.")
             return
         from .audiobook_dialog import AudiobookDialog
-        AudiobookDialog(self.book, Settings.load(), self).exec()
+        from .common import app_settings
+        AudiobookDialog(self.book, app_settings(Settings.load()), self).exec()     # it remembers your choices
 
     def settings_dialog(self, tab: str = ""):
         if not self.book:

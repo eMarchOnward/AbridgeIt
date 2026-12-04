@@ -122,3 +122,47 @@ def test_he_aac_bridges_are_encoded_with_fdkaac_and_joined(tmp_path):
         errors = subprocess.run(["ffmpeg", "-v", "error", "-i", str(f), "-f", "null", "-"],
                                 capture_output=True, text=True).stderr
         assert not errors.strip()
+
+
+def _chapters(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_chapters", "-show_entries", "format_tags=title,album",
+                        "-of", "json", str(path)], capture_output=True, text=True)
+    d = json.loads(r.stdout)
+    return [(c["tags"]["title"], round(float(c["end_time"]) - float(c["start_time"]))) for c in d["chapters"]], \
+        d["format"].get("tags", {})
+
+
+@pytest.mark.parametrize("ext,args,codec", [
+    (".mp3", ["-c:a", "libmp3lame", "-b:a", "64k"], "mp3"),
+    (".m4b", ["-c:a", "aac", "-b:a", "96k"], "aac"),
+])
+def test_one_file_and_m4b_with_chapter_marks(tmp_path, ext, args, codec):
+    b = _book(tmp_path, ext, args)
+    rep = ax.export(b, ax.chapter_rows(b), tmp_path / "Book (Abridged)", kind="single")
+    assert [f.name for f in rep.files] == [f"Book (Abridged){'.mp3' if codec == 'mp3' else '.m4a'}"]
+    seconds, codecs = _probe(rep.files[0])
+    assert codecs[0] == codec and seconds == pytest.approx(27.0, abs=0.5)        # 12 + 15
+    rep = ax.export(b, ax.chapter_rows(b), tmp_path / "Book (Abridged)", kind="m4b")
+    assert [f.name for f in rep.files] == ["Book (Abridged).m4b"]
+    seconds, codecs = _probe(rep.files[0])
+    assert codecs[0] == "aac" and seconds == pytest.approx(27.0, abs=0.5)        # an MP3 book encoded as AAC
+    marks, tags = _chapters(rep.files[0])
+    assert marks == [("One", 12), ("Two", 15)] and tags["album"] == "Book (Abridged)"
+    assert not list(tmp_path.glob("*.part*"))
+
+
+def test_a_narrated_book_is_aac_at_the_chosen_bitrate(tmp_path):
+    b = _book(tmp_path, ".mp3", ["-c:a", "libmp3lame", "-b:a", "64k"])
+    flac = b.folder / "narration.flac"
+    _tone(flac, 30, ["-ar", "24000", "-ac", "1"])
+    b.audio_files = []                               # no audiobook: AbridgeIt narrated it
+    for ch in b.chapters()[:2]:
+        al = b.store.alignment(ch)
+        al.files = [flac.name]
+        b.store.save_alignment(ch, al)
+    assert ax.has_audio(b)
+    fmt, note = ax.target_format(b, {}, 48)
+    assert (fmt.codec, fmt.bitrate, fmt.channels, note) == ("aac", 48000, 1, "")
+    rep = ax.export(b, ax.chapter_rows(b), tmp_path / "Narrated", kind="m4b", bitrate=48)
+    marks, _ = _chapters(rep.files[0])
+    assert [m[0] for m in marks] == ["One", "Two"]

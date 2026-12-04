@@ -83,6 +83,8 @@ class Settings:
     export_audio: bool = False      # export with synced audio (EPUB 3 Media Overlays)
     audiobook_dir: str = ""         # the folder the last exported audiobook's folder was made in
     audiobook_bridges: bool = True  # exported audiobooks include the spoken bridges
+    audiobook_kind: str = "chapters"  # export audiobook makes: "chapters" (a file each), "single" or "m4b"
+    audiobook_bitrate: int = 0      # kbit/s for what export audiobook encodes (narration, MP3 -> M4B); 0 = automatic
     settings_version: int = 2
     main_geometry: str = ""         # the library window's size and place (Qt geometry, base64)
     summary_geometry: str = ""      # the summary window's
