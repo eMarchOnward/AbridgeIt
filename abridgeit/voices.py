@@ -7,9 +7,9 @@ A profile is a plain dict of PROFILE_FIELDS. The app has one of each (Settings: 
 is the older tts_* fields, the narrator one is Settings.narrator_voice); a book can override either
 in its book.json ("voices": {"narrator": {...}, "bridge": {...}}) — only the fields it sets.
 
-A profile with a "conversion" is one of NarrateIt's named conversion settings: NarrateIt's values are
-used (every option it has, its engines too), with the profile's own dictionaries. Its other fields are
-filled in from NarrateIt (from_narrateit), so what reads them (describe, bridge_words) still works.
+A profile with a "conversion" uses one of the named voices (voice_sets.py, once NarrateIt's conversion
+settings): its values are used (every option, every engine), with the profile's own dictionaries. Its
+other fields are filled in from it (with_named_voice), so what reads them (describe, bridge_words) still works.
 """
 from __future__ import annotations
 
@@ -26,22 +26,18 @@ DEFAULT_NARRATOR = {"engine": "onnx", "voice": "am_michael", "blend_voice": "", 
                     "clause_pause": 0.1, "paragraph_pause": 0.6, "phonemizer": "misaki", "dictionaries": []}
 
 
-def narrateit():
-    """NarrateIt's api module, or None if the NarrateIt installed is older than it."""
-    try:
-        from narrateit import api
-    except ImportError:
-        return None
-    return api
+def named_voices():
+    """The named voices module (voice_sets.py)."""
+    from . import voice_sets
+    return voice_sets
 
 
-def from_narrateit(p: dict) -> dict:
-    """The profile with its conversion's values filled in (unchanged if it has none, or NarrateIt can't be read)."""
-    api = narrateit() if p.get("conversion") else None
-    if api is None:
+def with_named_voice(p: dict) -> dict:
+    """The profile with its named voice's values filled in (unchanged if it has none, or it can't be read)."""
+    if not p.get("conversion"):
         return p
     try:
-        c = api.conversion(p["conversion"])
+        c = named_voices().get(p["conversion"])
     except Exception:
         return p
     return {**p, **{f: c[f] for f in FROM_CONVERSION if f in c}}
@@ -51,8 +47,8 @@ def app_profile(settings, role: str) -> dict:
     if role == "bridge":
         p = {f: getattr(settings, f"tts_{f}") for f in PROFILE_FIELDS if hasattr(settings, f"tts_{f}")}
         p.setdefault("paragraph_pause", 0.6)
-        return from_narrateit(p)
-    return from_narrateit({**DEFAULT_NARRATOR, **(settings.narrator_voice or {})})
+        return with_named_voice(p)
+    return with_named_voice({**DEFAULT_NARRATOR, **(settings.narrator_voice or {})})
 
 
 def set_app_profile(settings, role: str, profile: dict) -> None:
@@ -69,7 +65,7 @@ def profile(book, settings, role: str, own_voice: bool = True) -> dict:
     base = app_profile(settings, role)
     own = (getattr(book, "voices", None) or {}).get(role) if book is not None and own_voice else None
     # a book's own voice saved before conversions existed is its own settings, not the app's conversion
-    p = from_narrateit({**base, "conversion": "", **own}) if own else dict(base)
+    p = with_named_voice({**base, "conversion": "", **own}) if own else dict(base)
     # the book's own pronunciation dictionary comes first, so its entries win
     if book is not None and (book.folder / "pronunciation.txt").exists():
         own_dict = str(book.folder / "pronunciation.txt")
@@ -82,19 +78,16 @@ def overridden(book, role: str) -> bool:
 
 
 def tts_settings(p: dict, settings):
-    """A profile as epub2tts-kokoro's TtsSettings (model files from Settings, or its own models folder)."""
-    from epub2tts_kokoro.settings import TtsSettings
-    from .bridge_audio import models_dir
-    api = narrateit() if p.get("conversion") else None
-    if api is not None:
-        s = api.tts_settings(p["conversion"], list(p.get("dictionaries") or []))
+    """A profile as speech's TtsSettings (model files from Settings, or AbridgeIt's models folder)."""
+    from .speech.settings import TtsSettings
+    from .bridge_audio import model_files
+    if p.get("conversion"):
+        s = named_voices().tts_settings(p["conversion"], list(p.get("dictionaries") or []), settings)
         s.read_titles = False
         return s
-    d = models_dir()
-    model = settings.tts_model_path or (str(d / "kokoro-v1.0.onnx") if d else "")
-    voices = settings.tts_voices_path or (str(d / "voices-v1.0.bin") if d else "")
+    model, voices = model_files(settings)
     return TtsSettings(
-        model_path=model, voices_path=voices, engine=p["engine"], voice=p["voice"],
+        model_path=model, voices_path=voices, provider=getattr(settings, "tts_provider", ""), engine=p["engine"], voice=p["voice"],
         edge_voice=p.get("edge_voice") or DEFAULT_NARRATOR["edge_voice"], blend_voice=p.get("blend_voice") or "",
         blend_amount=(p.get("blend_amount") or 0) / 100, speed=p.get("speed", 1.0),
         sentence_pause=p.get("sentence_pause", 0.25), clause_pause=p.get("clause_pause", 0.1),
@@ -109,12 +102,11 @@ def key(p: dict, settings, *extra) -> str:
 
 def describe(p: dict) -> str:
     from .bridge_audio import voice_label
-    api = narrateit() if p.get("conversion") else None
-    if api is not None:
+    if p.get("conversion"):
         try:
-            return f"NarrateIt's “{p['conversion']}” ({api.describe(p['conversion'])})"
+            return f"“{p['conversion']}” ({named_voices().describe(p['conversion'])})"
         except Exception:
-            return f"NarrateIt's “{p['conversion']}”"
+            return f"“{p['conversion']}”"
     if p.get("engine") == "edge":
         return p.get("edge_voice", "")
     s = voice_label(p["voice"])

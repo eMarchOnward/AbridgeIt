@@ -1,4 +1,4 @@
-"""Editing one voice profile (voices.py): one of NarrateIt's conversion settings, or engine, voice and blend,
+"""Editing one voice profile (voices.py): one of the named voices, or engine, voice and blend,
 speed, pauses and pronunciation set here; dictionaries; preview."""
 from __future__ import annotations
 
@@ -80,26 +80,22 @@ class VoiceEditor(QWidget):
             names = [profile.get("voice", "af_heart")]
         labels = {v: bridge_audio.voice_label(v) for v in names}
 
-        # where the voice comes from: one of NarrateIt's named conversion settings, or set here
-        self.api = voices.narrateit()
+        # where the voice comes from: one of the named voices, or set here
         self.source = QComboBox()
         self.source.addItem("Set here", "")
         try:
-            names = self.api.conversion_names() if self.api else []
+            names = voices.named_voices().names()
         except Exception:
             names = []
         for name in names:
-            self.source.addItem(f"NarrateIt: {name}", name)
-        self.source.setToolTip("Use one of NarrateIt's conversion settings: every option and engine NarrateIt has, "
-                               "kept in step when you change it there.\nOr set the voice here.")
+            self.source.addItem(f"Named voice: {name}", name)
+        self.source.setToolTip("Use one of the named voices: every option and engine (Kokoro, Edge, Google), "
+                               "kept in step when it's changed.\nOr set the voice here.")
         self._source = ""
         self.source.currentIndexChanged.connect(self._source_changed)
         self.conversion_note = note("")
-        open_btn = button("Open NarrateIt", tip="Change NarrateIt's conversion settings there")
-        open_btn.clicked.connect(self._open_narrateit)
         self.conversion_row = QHBoxLayout()
         self.conversion_row.addWidget(self.conversion_note, 1)
-        self.conversion_row.addWidget(open_btn)
         self.source.setEnabled(bool(names))
 
         self.engine = _combo(ENGINES, profile.get("engine", "onnx"))
@@ -178,8 +174,8 @@ class VoiceEditor(QWidget):
     def set_profile(self, p: dict):
         self.source.blockSignals(True)
         i = self.source.findData(p.get("conversion") or "")
-        if p.get("conversion") and i < 0:            # a set NarrateIt no longer has
-            self.source.addItem(f"NarrateIt: {p['conversion']} (not found)", p["conversion"])
+        if p.get("conversion") and i < 0:            # a named voice that's gone
+            self.source.addItem(f"Named voice: {p['conversion']} (not found)", p["conversion"])
             i = self.source.count() - 1
         self.source.setCurrentIndex(max(0, i))
         self._source = self.source.currentData() or ""
@@ -217,7 +213,7 @@ class VoiceEditor(QWidget):
         kokoro = engine in ("onnx", "torch")
         for w in (self.voice, self.blend, self.blend_amount, self.blend_label):
             w.setEnabled(kokoro)
-        # a NarrateIt conversion: its own settings stand in for all of the voice's rows
+        # a named voice: its own settings stand in for all of the voice's rows
         conv = self.source.currentData() or ""
         own = not conv
         for w in (self.engine, self.voice, self.blend_row, self.speed):
@@ -228,21 +224,14 @@ class VoiceEditor(QWidget):
         self.form.setRowVisible(self.paragraph_pause, own and self.role == "narrator")
         self.form.setRowVisible(self.conversion_row, bool(conv))
         if conv:
-            self.conversion_note.setText(voices.describe({"conversion": conv})
-                                         + ". Changes made to it in NarrateIt are used here too.")
+            self.conversion_note.setText(voices.describe({"conversion": conv}) + ". Changes made to it are used here too.")
 
     def _source_changed(self, *_):
         new = self.source.currentData() or ""
         if not new and self._source:                 # set here, starting from the conversion it was
-            self.set_profile({**voices.from_narrateit({**self.profile(), "conversion": self._source}), "conversion": ""})
+            self.set_profile({**voices.with_named_voice({**self.profile(), "conversion": self._source}), "conversion": ""})
         self._source = new
         self._engine_changed()
-
-    def _open_narrateit(self):
-        try:
-            self.api.launch()
-        except Exception as exc:
-            self.status.setText(f"Couldn't open NarrateIt: {exc}")
 
     def _add_dict(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Pronunciation dictionaries", "", "Text (*.txt);;All files (*)")

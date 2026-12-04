@@ -20,3 +20,6 @@ experiments/out/
 
 # Old launcher (replaced by make_shortcut.py)
 launcher.cs
+
+# Kokoro model and voices files (see README: Speech)
+models/

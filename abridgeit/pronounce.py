@@ -1,7 +1,7 @@
 """Saying a word, and fixing how a book's voices say it.
 
 Each book can have its own pronunciation dictionary, pronunciation.txt in its folder, in the same
-format as NarrateIt's ("word = /phonemes/ | respelling", standard IPA as Wiktionary writes it). It comes
+format as the Dictionaries window's ("word = /phonemes/ | respelling", standard IPA as Wiktionary writes it). It comes
 first among the voices' dictionaries for that book (voices.profile), so its entries win.
 
     speak_word(book, settings, word)             how the voice says it on its own
@@ -85,7 +85,7 @@ def guided_speaker(book: Book, settings, guides: dict[str, str], role: str | Non
 
 
 def _speaker(settings, profile: dict):
-    from epub2tts_kokoro.engines import make_speaker
+    from .speech.engines import make_speaker
     return make_speaker(voices.tts_settings(profile, settings))
 
 

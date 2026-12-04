@@ -141,7 +141,7 @@ def unknown(book: Book, settings, progress: Progress = lambda *_: None) -> list[
     words = candidates(texts, misaki_known(british(profile)), listed_words(profile))[:MAX_WORDS]
     if words:
         progress("Hearing how the bridge voice says them…", 0.3)
-        from epub2tts_kokoro.engines import make_speaker
+        from .speech.engines import make_speaker
         speaker = make_speaker(voices.tts_settings(profile, settings))
         for i, w in enumerate(words):
             progress(f"Hearing how the bridge voice says them… {i + 1} of {len(words)}", 0.3 + 0.3 * i / len(words))

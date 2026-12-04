@@ -73,7 +73,7 @@ def segments_from_times(al: Alignment, keep: list[list[int]]) -> list[Segment]:
 def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Progress = lambda *_: None,
                     should_stop: Callable[[], bool] = lambda: False) -> Alignment:
     import soundfile as sf
-    from epub2tts_kokoro.engines import make_speaker
+    from .speech.engines import make_speaker
     from .bridge_audio import lufs
     store = book.store
     sents = chapter_sentences(ch.path.read_text(encoding="utf-8"))
@@ -184,7 +184,7 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
 
 
 def _spoken(s) -> str:
-    """What the voice says for a sentence (as NarrateIt says it: bridge_audio.speakable)."""
+    """What the voice says for a sentence (bridge_audio.speakable)."""
     from .bridge_audio import speakable
     text = _plain(s.text)
     return speakable(text + "." if s.kind == "heading" and not re.search(r"[.!?:]$", text) else text)
@@ -196,7 +196,7 @@ def _lexicon(profile: dict) -> tuple[dict[str, str], re.Pattern | None]:
     if not paths:
         return {}, None
     try:
-        from epub2tts_kokoro.dictionary import merge_dictionaries
+        from .speech.dictionary import merge_dictionaries
         entries, _ = merge_dictionaries(paths)
     except (OSError, ValueError):
         return {}, None

@@ -339,7 +339,7 @@ def test_settings_windows_dont_load_the_speech_engine(tmp_path):
             f"book = NS(folder=Path({str(tmp_path)!r}))\n"
             "pronounce.save(book, 'Nguyen', 'wIn'); assert pronounce.entries(book) == {'nguyen': '/wIn/'}\n"
             "pronounce.remove(book, 'Nguyen'); assert pronounce.entries(book) == {}\n"
-            "b.voice_names(Settings()); assert 'epub2tts_kokoro' not in sys.modules")
+            "b.voice_names(Settings()); assert 'abridgeit.speech.engines' not in sys.modules")
     subprocess.run([sys.executable, "-c", code], check=True)
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-pytest.importorskip("epub2tts_kokoro")
+pytest.importorskip("soundfile")
 
 from abridgeit import narration
 from abridgeit.library import Book, import_paths
@@ -27,7 +27,7 @@ class FakeSpeaker:
 
 @pytest.fixture
 def book(tmp_path, monkeypatch):
-    import epub2tts_kokoro.engines as engines
+    import abridgeit.speech.engines as engines
     monkeypatch.setattr(engines, "make_speaker", FakeSpeaker)
     FakeSpeaker.calls = 0
     root = tmp_path / "lib"

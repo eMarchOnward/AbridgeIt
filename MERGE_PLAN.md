@@ -76,8 +76,9 @@ Each phase leaves the app working and the tests passing.
   - **Try it**: play, show phonemes, save a sample.
 - **Speak a paragraph at a time** is an option on each voice, for narration only; bridges are too
   short for it to matter.
-  - Default: on for Gemini, Chirp and Edge, off for Kokoro. Kokoro re-splits a paragraph itself, so
-    a paragraph gains nothing there.
+  - Default: **on for every engine**, because audio quality and flow come before reader timing.
+    Kokoro gains less, but kokoro-onnx still speaks several sentences in one batch. Turn it off for
+    exact sentence timing.
   - Pieces follow paragraph boundaries, with two adjustments:
     - A paragraph over **~1,000 characters** (about 5–8 sentences) is split between sentences into
       even pieces, for example 4 + 4 rather than 5 + 3.
@@ -156,9 +157,8 @@ Each phase leaves the app working and the tests passing.
 
 ## Things that will behave a little differently
 
-- With "Speak a paragraph at a time" off, as it is for Kokoro by default, AbridgeIt speaks a sentence
-  at a time where NarrateIt spoke a paragraph at a time. Kokoro sounds the same either way.
-- With it on, sentence times are recovered from the audio (phase 2). They are close, but not exact by
-  construction.
+- "Speak a paragraph at a time" is on by default, so narration flows as NarrateIt's did. Sentence
+  times are then recovered from the audio (phase 2): close, but not exact by construction.
+- Turn it off on a voice for exact sentence timing.
 - Prepare for TTS no longer changes chapter files (phase 4).
 - NarrateIt's command line goes away.

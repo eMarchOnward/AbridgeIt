@@ -5,16 +5,12 @@ Abridges an EPUB and its matching audiobook chapter by chapter. Kept text stays 
 ## Run
 
 ```powershell
-uv sync --extra align --extra tts   # faster-whisper, wav2vec2, num2words; Kokoro via ../NarrateIt
+uv sync --extra align --extra tts   # faster-whisper, wav2vec2, num2words; Kokoro, Edge and Google voices
 .\abridgeit_gui.ps1        # or: uv run python -m abridgeit
 uv run pytest              # tests (need ffmpeg on PATH)
 ```
 
-The `tts` extra (spoken bridges and narration) expects NarrateIt (the epub2tts-kokoro fork with the changes AbridgeIt uses) beside this folder, as `..\NarrateIt`:
-
-```powershell
-git clone https://github.com/eMarchOnward/epub2tts-kokoro ..\NarrateIt
-```
+The `tts` extra (spoken bridges and narration) needs Kokoro's model files in `models\`: `kokoro-v1.0.onnx` and `voices-v1.0.bin`, from github.com/thewh1teagle/kokoro-onnx/releases (model-files-v1.0). Settings can point elsewhere instead.
 
 **Shortcut:** `uv run --with pywin32 python make_shortcut.py` creates `AbridgeIt.lnk` beside the project folder. It starts the app with `pythonw.exe` (no console window) and carries the app's taskbar identity (`AbridgeIt.App`, set in `abridgeit/__main__.py`), so the pinned shortcut and the running window share one taskbar button with AbridgeIt's icon (`abridgeit/gui/abridgeit.ico`). It also checks `.venv\Scripts\pythonw.exe`: uv makes it by editing a small launcher, and when that edit is blocked (antivirus: "Failed to update Windows PE resources … Access is denied") it's left as a console program, so starting the app opens a console. The script then replaces it with Python's own windowless venv launcher. Run it again after recreating the `.venv`.
 
@@ -185,7 +181,7 @@ A book can be just an EPUB. It's abridged the same way (Claude picks the sentenc
 
 Each bridge can be spoken by a text-to-speech voice, so an abridged chapter plays straight through: narrator, then a short summary in the bridge voice, then the narrator again.
 
-- Speech comes from **Kokoro** through the epub2tts_kokoro package in your `../NarrateIt` checkout (the `tts` extra), using its models, voice blending, Misaki pronunciation and dictionaries. **Settings → Voices → Bridges** picks the voice, dictionaries and the silence around each bridge (a book can have its own: Book settings → Voices). **Voice from** is either one of NarrateIt's conversion settings, with every option and engine NarrateIt has (Kokoro, Edge, Google Chirp and Gemini) and any change made to it in NarrateIt, or **Set here**: engine, voice, a second voice to blend in, speed and pauses. **Open NarrateIt** opens it to change its settings, and **Preview** speaks a sample. Before speaking, the text goes through NarrateIt's preparation (`narrateit.api.speakable`: symbols, abbreviations, Roman numerals, units and fractions in words), while what's shown stays as written; only the sentences that preparation changes are spoken again, the next time bridges or narration are made.
+- Speech comes from `abridgeit/speech` (the `tts` extra installs its libraries): **Kokoro** with the model files in `models\`, voice blending, Misaki pronunciation and dictionaries, plus Microsoft Edge and Google Chirp and Gemini voices online. **Settings → Voices → Bridges** picks the voice, dictionaries and the silence around each bridge (a book can have its own: Book settings → Voices). **Voice from** is either a **named voice**, with every option and engine (Kokoro, Edge, Google Chirp and Gemini), or **Set here**: engine, voice, a second voice to blend in, speed and pauses. Named voices are NarrateIt's conversion settings, read from `%APPDATA%\NarrateIt` until AbridgeIt saves its own (`%APPDATA%\AbridgeIt\voices.json`). **Preview** speaks a sample. Before speaking, the text is prepared for speaking (`abridgeit.speech.speakable`: symbols, abbreviations, Roman numerals, units and fractions in words), while what's shown stays as written; only the sentences that preparation changes are spoken again, the next time bridges or narration are made.
 - Bridges are spoken right after a chapter is abridged (unless that's turned off), or on demand: select chapters, right-click, **Create TTS bridges**. A chapter takes roughly as long as its bridges last (Chapter 2 of The Collision: 9 bridges, about 3 minutes on a laptop CPU; the voice takes up to a minute to load the first time).
 - **Fix pronunciations in bridges…** (right-click a chapter) finds the words in the book's bridges that Kokoro's Misaki phonemizer doesn't know (names, places, invented words), hears how the bridge voice says each now, and asks the AI (Settings → AI) how to say the ones it gets wrong, with a sentence each is in. You check them: **▶ As it's said now** and **▶ With the fix** speak the word's sentence both ways; untick or edit any, and the ones you keep go in the book's `pronunciation.txt` in NarrateIt's format, `word = /IPA/ | respelling`: Kokoro uses the IPA, voices that can't take phonemes (Edge, Gemini) the respelling. Then it offers to speak the bridges again. Words your dictionaries already have aren't asked about. It works with Kokoro and Misaki only (not Edge voices or espeak).
 - Each clip is brought to the narrator's loudness (measured once per book, EBU R128) with a limiter, and gets a little silence before and after.
@@ -289,4 +285,4 @@ Five tabs: **General** (library folder, how dropped files are handled, theme), *
 
 ## License
 
-MIT (see `LICENSE`). `abridgeit/_epub2md.py` is vendored from SPACESODA/epub2txt, also MIT. epub2tts-kokoro, used for speech, is GPL-3.0, and mpv's skipsilence script, used to skip silences, is GPL-2.0; neither is part of this repository.
+MIT (see `LICENSE`). `abridgeit/_epub2md.py` is vendored from SPACESODA/epub2txt, also MIT. The speech engine in `abridgeit/speech` began as epub2tts-kokoro by Christopher Aedo (github.com/aedocw/epub2tts-kokoro, GPL-3.0) and was rewritten as NarrateIt's engine before moving here; the original's command line and EPUB extraction weren't brought over. mpv's skipsilence script, used to skip silences, is GPL-2.0 and isn't part of this repository.

@@ -165,7 +165,7 @@ class SummaryDialog(QDialog):
         self.listening = QCheckBox("Write it to be heard: no asides in parentheses, no and/or")
         self.listening.setChecked(bool(saved.get("listening", False)))
         self.listening.setToolTip("For a summary you'll listen to. Turn it off for one you'll only read, where "
-                                  "parentheses can be useful. Symbols and abbreviations are said in words by NarrateIt either way.\nThe author's own words in the excerpts "
+                                  "parentheses can be useful. Symbols and abbreviations are said in words either way.\nThe author's own words in the excerpts "
                                   "are always kept as written.")
         self.speak = QCheckBox()
         why = bridge_audio.unavailable()

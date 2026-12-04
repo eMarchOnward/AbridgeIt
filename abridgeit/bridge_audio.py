@@ -1,6 +1,6 @@
 """Spoken bridges: each bridge summary of an abridged version, spoken with Kokoro TTS.
 
-Speech comes from the epub2tts-kokoro package (the optional "tts" extra), so the engine,
+Speech comes from abridgeit.speech (its libraries are the optional "tts" extra), so the engine,
 voice blending, the Misaki phonemizer and pronunciation dictionaries behave exactly as there.
 
 Clips live beside the version they belong to:
@@ -38,36 +38,35 @@ VOICE_LANGS = {"a": "American", "b": "British", "e": "Spanish", "f": "French", "
 Progress = Callable[[str, float], None]
 
 
-@functools.cache
-def _tts_package() -> Path | None:
-    """The epub2tts_kokoro package's __init__.py, if it's installed. Found without importing it: that
-    loads the whole speech engine, which takes seconds and would hold up the menus that ask."""
-    spec = importlib.util.find_spec("epub2tts_kokoro")
-    return Path(spec.origin).resolve() if spec and spec.origin else None
+PROGRAM_DIR = Path(__file__).resolve().parents[1]
 
 
-@functools.cache
 def dictionary_tools():
-    """epub2tts-kokoro's dictionary.py, loaded on its own rather than through the whole package."""
-    spec = importlib.util.spec_from_file_location("abridgeit_tts_dictionary", _tts_package().parent / "dictionary.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """The pronunciation dictionary tools (speech/dictionary.py)."""
+    from .speech import dictionary
+    return dictionary
 
 
+@functools.cache
 def unavailable() -> str:
-    """Why spoken bridges can't be made ("" if they can)."""
-    if not _tts_package():
-        return ("Text-to-speech isn't installed. Run: uv sync --extra align --extra tts "
-                "(it uses ../NarrateIt).")
+    """Why speech can't be made ("" if it can). Checked without importing the engine, which takes seconds."""
+    missing = [m for m in ("soundfile", "nltk", "kokoro_onnx") if importlib.util.find_spec(m) is None]
+    if missing:
+        return "Text-to-speech isn't installed. Run: uv sync --extra align --extra tts"
     return ""
 
 
 def models_dir() -> Path | None:
-    """The epub2tts-kokoro models folder (in the NarrateIt checkout), if that package is installed from it."""
-    package = _tts_package()
-    d = package.parents[1] / "models" if package else None
-    return d if d and d.is_dir() else None
+    """AbridgeIt's models folder (the Kokoro model and voices files), if it's there."""
+    d = PROGRAM_DIR / "models"
+    return d if d.is_dir() else None
+
+
+def model_files(settings) -> tuple[str, str]:
+    """The Kokoro model and voices files: Settings' own, else those in the models folder."""
+    d = models_dir()
+    return (settings.tts_model_path or (str(d / "kokoro-v1.0.onnx") if d else ""),
+            settings.tts_voices_path or (str(d / "voices-v1.0.bin") if d else ""))
 
 
 def voice_label(name: str) -> str:
@@ -81,7 +80,7 @@ def voice_label(name: str) -> str:
 def voice_names(settings) -> list[str]:
     """The Kokoro voices in the voices file (read directly: importing the engine takes seconds)."""
     d = models_dir()
-    with np.load(settings.tts_voices_path or d / "voices-v1.0.bin") as saved:
+    with np.load(model_files(settings)[1]) as saved:
         return sorted(saved.files)
 
 
@@ -95,7 +94,7 @@ def settings_key(settings, profile: dict | None = None) -> str:
 
 def speak(settings, text: str, profile: dict | None = None) -> np.ndarray:
     """Mono float32 speech at SR (the bridge voice unless another profile is given)."""
-    from epub2tts_kokoro.engines import make_speaker
+    from .speech.engines import make_speaker
     from . import voices
     p = profile or voices.app_profile(settings, "bridge")
     audio = make_speaker(voices.tts_settings(p, settings)).speak(speakable(_plain(text)))
@@ -103,12 +102,9 @@ def speak(settings, text: str, profile: dict | None = None) -> np.ndarray:
 
 
 def speakable(text: str) -> str:
-    """Text as NarrateIt says it aloud (symbols, abbreviations, Roman numerals, units in words). The
+    """Text as the voice says it (symbols, abbreviations, Roman numerals, units in words). The
     written text stays as it is; only the voice gets this."""
-    try:
-        from narrateit.api import speakable as prepare
-    except ImportError:                  # a NarrateIt from before its api
-        return text
+    from .speech import speakable as prepare
     return prepare(text)
 
 
@@ -196,7 +192,7 @@ def clips(book: Book, ch: Chapter, keep: int) -> list[Clip] | None:
     # A version re-made at the same % has new bridge text: its old clips must not play.
     key = m.get("key", "")
     for c, b in zip(out, v.bridges):
-        # clips spoken before NarrateIt prepared the text still play, until the bridges are made again
+        # clips spoken before the text was prepared for speaking still play, until the bridges are made again
         if c.path.name not in (_clip_name(keep, c.index, key, b.text), _clip_name(keep, c.index, key, b.text, False))                 or c.after != b.after:
             return None
     return out

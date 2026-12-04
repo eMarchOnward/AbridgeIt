@@ -51,9 +51,9 @@ def test_lookup_forms_and_cleanup(d):
 
 
 def test_book_dictionary_respeaks_only_sentences_using_the_word(tmp_path, monkeypatch):
-    pytest.importorskip("epub2tts_kokoro")
+    pytest.importorskip("soundfile")
     import numpy as np
-    import epub2tts_kokoro.engines as engines
+    import abridgeit.speech.engines as engines
     from abridgeit import narration, pronounce
     from abridgeit.library import Book, import_paths
     from abridgeit.settings import Settings

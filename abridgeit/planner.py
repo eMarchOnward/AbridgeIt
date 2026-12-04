@@ -304,7 +304,7 @@ def _parse(reply: str, sents: list[Sent]) -> tuple[set[int], list[dict]]:
 
 def listening_rule(what: str) -> str:
     """The rule for text a text-to-speech voice will read aloud (what: "Bridges", "Your explanations", ...)."""
-    """Symbols and abbreviations are left to NarrateIt, which says them in words (bridge_audio.speakable)."""
+    """Symbols and abbreviations are left to the voice, which says them in words (bridge_audio.speakable)."""
     return (f"- {what} will also be read aloud by a text-to-speech voice, so write them to be heard: no asides in\n"
             "  parentheses or brackets, and no slashes between words such as and/or.\n")
 

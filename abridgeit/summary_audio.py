@@ -223,12 +223,12 @@ def generate(book: Book, settings, progress: Callable[[str, float], None] = lamb
     for it in todo:
         if should_stop():
             raise Stopped()
-        text, n = speakable(_spoken(it)), len(it.text.split())     # what the voice says (as NarrateIt says it)
+        text, n = speakable(_spoken(it)), len(it.text.split())     # what the voice says (as it's said aloud)
         path = d / f"{_sentence_id(key + it.kind[:1], text, lexicon)}.flac"
         if not path.exists():
             if speaker is None:
                 progress("Loading the narrator voice…", done / total)
-                from epub2tts_kokoro.engines import make_speaker
+                from .speech.engines import make_speaker
                 speaker = make_speaker(voices.tts_settings(profile, settings))
                 t0 = time.time()
             audio = np.asarray(speaker.speak(text), dtype=np.float32)

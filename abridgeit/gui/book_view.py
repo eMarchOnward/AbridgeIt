@@ -290,7 +290,7 @@ class BookSettingsDialog(QDialog):
         self.listening = QCheckBox("Write the bridges to be heard")
         self.listening.setChecked(book.for_listening)
         self.listening.setToolTip("No asides in parentheses and no slashes between words (and/or). Symbols and "
-                                  "abbreviations are said in words by NarrateIt either way.\nTurn it off for books you'll only read, "
+                                  "abbreviations are said in words either way.\nTurn it off for books you'll only read, "
                                   "where those can be useful. It applies to chapters abridged from now on.")
         note = QLabel("Claude follows these when proposing targets and when choosing what to keep, on top of "
                       "the usual rules and your instructions for every book (Settings → AI); where they "
