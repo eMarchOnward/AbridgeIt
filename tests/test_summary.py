@@ -227,3 +227,51 @@ def test_a_terms_definition_is_found():
     assert sm._defined("containment", {"a": body}) == ["a", 2]
     assert sm._defined("Containments (control)", {"a": body[1:2]}) is None
     assert sm._defined("nobody", {"a": body}) == ["a", 1]
+
+
+def test_a_voice_that_times_its_words_says_where_the_summarys_sentences_start(tmp_path, monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace as NS
+    pytest.importorskip("soundfile")
+    import abridgeit.speech.engines as engines
+    from abridgeit import summary_audio as sa
+    from abridgeit.bridge_audio import SR
+    from abridgeit.library import Book, import_paths
+    from abridgeit.settings import Settings
+    from test_library import make_epub
+    root = tmp_path / "lib"
+    root.mkdir()
+    import_paths(root, [make_epub(tmp_path / "book.epub")], "copy")
+    book = Book.load(next(root.iterdir()))
+    spoken = []
+
+    class Timed:                       # each sentence 0.1 s a word, a long pause inside it, a short one after
+        def __init__(self, *_):
+            pass
+
+        def speak(self, text):
+            spoken.append([text])
+            return np.full(int(len(text.split()) * 0.1 * SR), 0.05, np.float32)
+
+        def speak_timed(self, sentences):
+            spoken.append(sentences)
+            parts, spans, at = [], [], 0.0
+            for s in sentences:
+                half = np.full(int(len(s.split()) * 0.05 * SR), 0.05, np.float32)
+                parts += [half, np.zeros(int(0.7 * SR), np.float32), half, np.zeros(int(0.2 * SR), np.float32)]
+                spans.append((at, at + len(s.split()) * 0.1 + 0.7))
+                at += len(s.split()) * 0.1 + 0.9
+            return np.concatenate(parts), spans
+
+    monkeypatch.setattr(engines, "make_speaker", Timed)
+    monkeypatch.setattr(engines, "engine_info", lambda _e: NS(word_timings=True))
+    para = sa.Item("para", "The first one is here. A second, longer one is there too. Third", 0)
+    its = [sa.Item("heading", "Ideas", 0), para]
+    sa.generate(book, Settings(), its=its)
+    assert spoken == [["Ideas."], ["The first one is here.", "A second, longer one is there too.", "Third."]]
+    clip = sa.folder(book) / sa._manifest(book)["clips"][sa.text_id(para)]["file"]
+    starts = sa.clip_sentences(clip, sa.split_sentences(para.text))
+    assert starts == pytest.approx([0.15, 0.15 + 1.4, 0.15 + 1.4 + 1.6], abs=0.01)
+    spoken.clear()
+    sa.generate(book, Settings(), its=its)
+    assert spoken == []                                                    # kept, with its timings

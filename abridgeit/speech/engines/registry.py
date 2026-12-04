@@ -47,6 +47,7 @@ class Engine:
     # an entry's respelling is used instead)
     pronunciations: str = "respell"
     needs_model_files: bool = False
+    word_timings: bool = False      # says when each word is spoken (speak_timed): exact sentence times
     # Online engines
     account: str = ""               # credentials.ACCOUNTS key it needs ("" = none)
     voices: Callable | None = None  # (refresh: bool) -> list[Voice], for the voice picker

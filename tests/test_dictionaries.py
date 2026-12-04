@@ -13,24 +13,17 @@ from abridgeit.settings import Settings
 app = QApplication.instance() or QApplication([])
 
 
-def test_the_folder_is_narrateits_until_one_is_chosen(monkeypatch, tmp_path):
-    monkeypatch.setenv("APPDATA", str(tmp_path))
+def test_the_dictionaries_folder(tmp_path):
     s = Settings()
     assert df.folder(s) == "" and df.files(s) == []
-    theirs = tmp_path / "theirs"
-    theirs.mkdir()
-    (theirs / "b.txt").write_text("", encoding="utf-8")
-    (theirs / "A.txt").write_text("", encoding="utf-8")
-    (theirs / "notes.md").write_text("", encoding="utf-8")
-    (tmp_path / "NarrateIt").mkdir()
-    (tmp_path / "NarrateIt" / "settings.json").write_text(json.dumps({"dictionaries_folder": str(theirs)}),
-                                                          encoding="utf-8")
-    assert df.folder(s) == str(theirs)
-    assert [p.rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for p in df.files(s)] == ["A.txt", "b.txt"]
     mine = tmp_path / "mine"
     mine.mkdir()
+    (mine / "b.txt").write_text("", encoding="utf-8")
+    (mine / "A.txt").write_text("", encoding="utf-8")
+    (mine / "notes.md").write_text("", encoding="utf-8")
     s.dictionaries_folder = str(mine)
-    assert df.folder(s) == str(mine) and df.files(s) == []
+    assert df.folder(s) == str(mine)
+    assert [p.rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for p in df.files(s)] == ["A.txt", "b.txt"]
     s.dictionaries_folder = str(tmp_path / "gone")
     assert df.folder(s) == ""                                     # the chosen folder is gone: none
 

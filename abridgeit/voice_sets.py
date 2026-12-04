@@ -2,8 +2,7 @@
 narrator and bridge voices can use, by name. They were NarrateIt's "conversion settings".
 
 They're kept in %APPDATA%/AbridgeIt/voices.json as {name: values}, with "_default" naming the default
-one. Until AbridgeIt has saved its own, NarrateIt's (%APPDATA%/NarrateIt/conversion_settings.json)
-are read, without changing them.
+one.
 
     names()                         the named voices, the default first
     default()                       the default's name
@@ -54,12 +53,6 @@ def path() -> Path:
     return _appdata() / "AbridgeIt" / "voices.json"
 
 
-def narrateit_paths() -> tuple[Path, Path]:
-    """NarrateIt's conversion settings and its settings (for the default's name)."""
-    d = _appdata() / "NarrateIt"
-    return d / "conversion_settings.json", d / "settings.json"
-
-
 def complete(values: dict | None) -> dict:
     """values with every setting, the defaults filling in what's missing."""
     return {k: copy.deepcopy((values or {}).get(k, v)) for k, v in DEFAULTS.items()}
@@ -76,11 +69,7 @@ def _read(p: Path) -> dict:
 def _load() -> tuple[dict[str, dict], str]:
     """({name: values}, default name)."""
     data = _read(path())
-    if data:
-        default = str(data.pop(DEFAULT_KEY, ""))
-    else:
-        sets_path, settings_path = narrateit_paths()
-        data, default = _read(sets_path), str(_read(settings_path).get("default_conversion", ""))
+    default = str(data.pop(DEFAULT_KEY, ""))
     sets = {str(n): complete(v) for n, v in data.items() if isinstance(v, dict)} or {"Default": complete(None)}
     if default not in sets:
         default = sorted(sets, key=str.lower)[0]
@@ -93,7 +82,7 @@ def load_all() -> tuple[dict[str, dict], str]:
 
 
 def save_all(sets: dict[str, dict], default_name: str) -> None:
-    """Save the named voices as AbridgeIt's own (NarrateIt's are only read until the first save)."""
+    """Save the named voices."""
     p = path()
     p.parent.mkdir(parents=True, exist_ok=True)
     data = {n: complete(v) for n, v in sets.items()}

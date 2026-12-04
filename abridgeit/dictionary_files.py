@@ -1,7 +1,7 @@
 """The pronunciation dictionaries folder, and which voices use which dictionaries.
 
 Dictionaries are .txt files ("word = /IPA/ | respelling", see speech/dictionary.py) in the dictionaries
-folder (Settings.dictionaries_folder; until one is chosen, NarrateIt's). The app's narrator and bridge
+folder (Settings.dictionaries_folder). The app's narrator and bridge
 voices each have their own ordered list (voices.py), and so can a book's own voices; a book's own
 pronunciation.txt (pronounce.py) always comes first and isn't listed here.
 
@@ -14,24 +14,14 @@ pronunciation.txt (pronounce.py) always comes first and isn't listed here.
 """
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
 from . import voices
 
 
-def _narrateit_folder() -> str:
-    """NarrateIt's dictionaries folder, read from its settings without changing them."""
-    p = Path(os.environ.get("APPDATA") or Path.home() / ".config") / "NarrateIt" / "settings.json"
-    try:
-        return str(json.loads(p.read_text(encoding="utf-8")).get("dictionaries_folder") or "")
-    except (OSError, ValueError, AttributeError):
-        return ""
-
-
 def folder(settings) -> str:
-    f = settings.dictionaries_folder or _narrateit_folder()
+    f = settings.dictionaries_folder
     return f if f and os.path.isdir(f) else ""
 
 

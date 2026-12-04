@@ -1,6 +1,7 @@
 """The summary read aloud: everything that isn't the audiobook itself, in the book's narrator voice.
 
     summary/speech/<hash>.flac    one clip for each heading or paragraph
+    summary/speech/<hash>.json    when each of its sentences starts, if the voice said (Edge's word timings)
     summary/speech.json           which clip speaks which text
 
 Excerpts with audio play from the audiobook; those without are spoken like the rest. A clip's name
@@ -131,9 +132,22 @@ def split_sentences(text: str) -> list[str]:
     return [text[a:b] for a, b in _punkt().span_tokenize(text)]
 
 
+def timed_starts(path: Path, n: int) -> list[float] | None:
+    """When each of a clip's n sentences starts, as the voice said when it spoke them (kept beside the clip)."""
+    import json
+    try:
+        starts = [float(x) for x in json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))["starts"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return starts if len(starts) == n else None
+
+
 def clip_sentences(path: Path, texts: list[str]) -> list[float]:
-    """When each sentence starts in a clip that speaks them: the voice pauses between sentences, so the starts
-    are the pauses that best fit the sentences' lengths."""
+    """When each sentence starts in a clip that speaks them: from the voice's word timings if it gave them, else
+    the voice pauses between sentences, so the starts are the pauses that best fit the sentences' lengths."""
+    timed = timed_starts(path, len(texts))
+    if timed is not None:
+        return timed
     import soundfile as sf
     audio, sr = sf.read(path, dtype="float32")
     n = int(sr * 0.01)
@@ -201,7 +215,7 @@ def generate(book: Book, settings, progress: Callable[[str, float], None] = lamb
     items (a novel's story so far), keeping the clips of any others made in the same voice."""
     import soundfile as sf
     from .bridge_audio import SR, book_loudness, lufs, match_loudness
-    from .bridge_audio import speakable
+    from .bridge_audio import _plain, speakable
     from .narration import TARGET_LUFS, _lexicon, _sentence_id
     s = sm.load(book)
     if s is None and its is None:
@@ -219,19 +233,36 @@ def generate(book: Book, settings, progress: Callable[[str, float], None] = lamb
     part = its is not None
     todo = _to_speak(book, its if part else items(s))
     total = sum(len(it.text.split()) for it in todo) or 1
+    from .speech.engines import engine_info
+    try:
+        timed = engine_info(voices.tts_settings(profile, settings).engine).word_timings
+    except Exception:  # noqa: BLE001 - then the pauses decide, as for any voice
+        timed = False
     speaker, done, fresh, t0, made = None, 0, 0, time.time(), {}
     for it in todo:
         if should_stop():
             raise Stopped()
         text, n = speakable(_spoken(it)), len(it.text.split())     # what the voice says (as it's said aloud)
         path = d / f"{_sentence_id(key + it.kind[:1], text, lexicon)}.flac"
+        # a voice that says when each word is spoken: the page's sentences, spoken together and timed
+        sentences = split_sentences(it.text) if timed and it.kind != "heading" else []
+        if len(sentences) > 1 and path.exists() and not path.with_suffix(".json").exists():
+            path.unlink()                                  # made before, untimed: spoken again (it costs nothing)
         if not path.exists():
             if speaker is None:
                 progress("Loading the narrator voice…", done / total)
                 from .speech.engines import make_speaker
                 speaker = make_speaker(voices.tts_settings(profile, settings))
                 t0 = time.time()
-            audio = np.asarray(speaker.speak(text), dtype=np.float32)
+            spans = None
+            if len(sentences) > 1 and hasattr(speaker, "speak_timed"):
+                said = [speakable(_plain(t)) for t in sentences]
+                if not re.search(r"[.!?:…][”\"’')]*$", said[-1]):
+                    said[-1] += "."
+                audio, spans = speaker.speak_timed(said)
+                audio = np.asarray(audio, dtype=np.float32)
+            else:
+                audio = np.asarray(speaker.speak(text), dtype=np.float32)
             level = lufs(audio)
             if level is not None:
                 audio = match_loudness(audio, target - level)
@@ -241,6 +272,10 @@ def generate(book: Book, settings, progress: Callable[[str, float], None] = lamb
             before, after = GAPS["heading" if it.kind == "heading" else "para"]
             audio = np.concatenate([np.zeros(int(before * SR), np.float32), audio,
                                     np.zeros(int(after * SR), np.float32)])
+            if spans is not None:                        # (no starts if a sentence's words weren't found)
+                import json
+                starts = [round(before + sp[0], 3) for sp in spans] if all(spans) else []
+                path.with_suffix(".json").write_text(json.dumps({"starts": starts}), encoding="utf-8")
             tmp = path.with_suffix(".tmp")               # a half-written clip is never taken for a whole one
             sf.write(tmp, audio, SR, subtype="PCM_16", format="FLAC")
             tmp.replace(path)
@@ -254,7 +289,7 @@ def generate(book: Book, settings, progress: Callable[[str, float], None] = lamb
     if part and old.get("key") == key:
         made = {**old.get("clips", {}), **made}
     _write(sm.folder(book) / "speech.json", {"voice": voices.describe(profile), "key": key, "clips": made})
-    used = {c["file"] for c in made.values()}
+    used = {c["file"] for c in made.values()} | {Path(c["file"]).with_suffix(".json").name for c in made.values()}
     for f in d.glob("*"):
         if f.name not in used:
             try:

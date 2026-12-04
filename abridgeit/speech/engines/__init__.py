@@ -38,7 +38,7 @@ REGISTRY: dict[str, Engine] = {e.id: e for e in (
     Engine("torch", "Kokoro (PyTorch)", TorchSpeaker, short="Kokoro", kokoro_voices=True, phonemes=True,
            pronunciations="phonemes"),
     Engine("edge", "Microsoft Edge (online)", EdgeSpeaker, short="Edge", online=True, pitch=True, speed=(0.5, 2.0),
-           voices=_edge_voice_list),
+           voices=_edge_voice_list, word_timings=True),
     Engine("google-chirp", "Google Chirp 3 HD (online, paid)", _chirp, short="Chirp 3 HD", online=True, speed=(0.25, 2.0),
            account="google", voices=_chirp_voices, price_per_million=30.0, free_per_month=1_000_000,
            pronunciations="ipa",

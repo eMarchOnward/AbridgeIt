@@ -55,9 +55,6 @@ class MainWindow(QMainWindow):
         self.export_summaries_btn.clicked.connect(self.export_summaries)
         self.queue_btn = button("Queue & Log", tip="Narration waiting, running and done, and its log")
         self.queue_btn.clicked.connect(self.show_queue)
-        self.narrateit_btn = button("Import NarrateIt library…", tip="NarrateIt's books and settings, brought "
-                                    "into AbridgeIt (shown while it has some AbridgeIt hasn't taken yet)")
-        self.narrateit_btn.clicked.connect(self.import_narrateit)
         add = button("Add books…", accent=True)
         add.clicked.connect(self.add_books_dialog)
         help_btn = button("?", tip="Help: keyboard & mouse, narrating & voices (F1)")
@@ -71,7 +68,7 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(16, 10, 16, 10)
         hl.addLayout(brand)
         hl.addStretch(1)
-        for b in (refresh, open_root, self.export_summaries_btn, self.queue_btn, self.narrateit_btn, add, settings_btn,
+        for b in (refresh, open_root, self.export_summaries_btn, self.queue_btn, add, settings_btn,
                   help_btn):
             hl.addWidget(b)
 
@@ -140,20 +137,8 @@ class MainWindow(QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
         self.library.set_books(books, root)
-        from .narrateit_dialog import worth_offering
-        try:
-            self.narrateit_btn.setVisible(worth_offering(self.settings))
-        except Exception:  # noqa: BLE001 - never stop the library showing
-            self.narrateit_btn.hide()
         if self.stack.currentWidget() is self.book_view:
             self.book_view.reload()
-
-    def import_narrateit(self):
-        from .narrateit_dialog import NarrateItDialog
-        dlg = NarrateItDialog(self.settings, self)
-        dlg.exec()
-        if dlg.imported:
-            self.refresh()
 
     def export_summaries(self):
         root = self.settings.root

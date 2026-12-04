@@ -9,19 +9,15 @@ def _appdata(monkeypatch, tmp_path):
     monkeypatch.setattr(voice_sets, "_appdata", lambda: tmp_path)
 
 
-def test_named_voices_come_from_narrateit_until_abridgeit_has_its_own(monkeypatch, tmp_path):
+def test_named_voices(monkeypatch, tmp_path):
     _appdata(monkeypatch, tmp_path)
-    assert voice_sets.names() == ["Default"]                      # nothing saved anywhere
-    sets, settings = voice_sets.narrateit_paths()
-    sets.parent.mkdir()
-    sets.write_text(json.dumps({"Warm": {"voice": "am_onyx"}, "Bright": {"voice": "af_bella"}}), encoding="utf-8")
-    settings.write_text(json.dumps({"default_conversion": "Warm"}), encoding="utf-8")
+    assert voice_sets.names() == ["Default"]                      # nothing saved
+    voice_sets.path().parent.mkdir()
+    voice_sets.path().write_text(json.dumps({"Warm": {"voice": "am_onyx"}, "Bright": {"voice": "af_bella"},
+                                             "_default": "Warm"}), encoding="utf-8")
     assert voice_sets.names() == ["Warm", "Bright"]               # the default first
     assert voice_sets.get("Bright")["speed"] == 1.0              # every setting filled in
     assert voice_sets.get("Gone")["voice"] == "am_onyx"          # no such voice: the default
-    voice_sets.path().parent.mkdir()
-    voice_sets.path().write_text(json.dumps({"Mine": {"voice": "bf_emma"}, "_default": "Mine"}), encoding="utf-8")
-    assert voice_sets.names() == ["Mine"]                         # AbridgeIt's own, once it has them
 
 
 def test_a_voice_can_be_a_named_voice(monkeypatch, tmp_path):

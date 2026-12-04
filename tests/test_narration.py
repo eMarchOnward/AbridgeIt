@@ -128,3 +128,58 @@ def test_pieces_join_short_paragraphs_and_split_long_ones():
     # nothing crosses a cut
     cut = [s for s in sents if s.id != 3]
     assert all(not ({2, 4} <= {s.id for s in g}) for g in pieces(cut, sizes, cap=300))
+
+
+class TimedSpeaker(PausingSpeaker):
+    """Like Edge: says when each sentence was spoken. Its pauses mislead (a long one inside each sentence, a
+    short one between them), so only the timings place the sentences right."""
+    groups: list[list[str]] = []
+
+    def speak_timed_many(self, groups):
+        out = []
+        for g in groups:
+            TimedSpeaker.groups.append(g)
+            parts, spans, at = [], [], 0.0
+            for i, sentence in enumerate(g):
+                if i:
+                    parts.append(np.zeros(int(0.15 * narration.SR), np.float32))
+                    at += 0.15
+                n = len(sentence.split())
+                half = np.full(int(n * 0.05 * narration.SR), 0.05, dtype=np.float32)
+                parts += [half, np.zeros(int(0.6 * narration.SR), np.float32), half]
+                spans.append((at, at + n * 0.1 + 0.6))
+                at += n * 0.1 + 0.6
+            out.append((np.concatenate(parts), spans))
+        return out
+
+
+def test_a_voice_that_times_its_words_places_the_sentences(book, monkeypatch):
+    import abridgeit.speech.engines as engines
+    from types import SimpleNamespace as NS
+    monkeypatch.setattr(engines, "make_speaker", PausingSpeaker)
+    PausingSpeaker.pieces, TimedSpeaker.groups = [], []
+    s = Settings(narrator_voice={"paragraphs": True, "piece_chars": 1000})
+    ch = book.chapters()[1]
+    narration.narrate_chapter(book, ch, "full", s)                  # made before the voice gave timings
+    monkeypatch.setattr(engines, "make_speaker", TimedSpeaker)
+    monkeypatch.setattr(engines, "engine_info", lambda _e: NS(word_timings=True))
+    al = narration.narrate_chapter(book, ch, "full", s)
+    assert TimedSpeaker.groups                                      # untimed pieces spoken again, timed
+    timed = [x for x in al.sentences if x.start is not None]
+    assert len(timed) == 13
+    for x in timed:
+        if x.kind != "heading":
+            assert x.end - x.start == pytest.approx(len(x.text.split()) * 0.1 + 0.6, abs=0.05)
+    assert all(a.end <= b.start for a, b in zip(timed, timed[1:]))
+    TimedSpeaker.groups = []
+    again = narration.narrate_chapter(book, ch, "full", s)
+    assert not TimedSpeaker.groups                                  # the cuts are kept with the pieces
+    assert [(x.start, x.end) for x in again.sentences] == [(x.start, x.end) for x in al.sentences]
+
+
+def test_timed_cuts():
+    sr = narration.SR
+    assert narration._timed_cuts([(0.0, 1.0), (1.4, 2.0)], 3 * sr) == [round(1.2 * sr)]
+    assert narration._timed_cuts([(0.0, 1.0), None], sr) is None
+    assert narration._timed_cuts([(0.0, 1.0)], sr) is None
+    assert narration._timed_cuts([(0.0, 2.0), (1.5, 3.0)], 10 * sr) == [2 * sr]     # overlapping: at the end

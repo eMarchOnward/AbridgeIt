@@ -93,7 +93,7 @@ class Settings:
     voices_geometry: str = ""       # the Named voices window's
     dictionaries_geometry: str = "" # the Dictionaries window's
     queue_geometry: str = ""        # the Queue & Log window's
-    dictionaries_folder: str = "" # pronunciation dictionaries (.txt) live here ("" = NarrateIt's, until chosen)
+    dictionaries_folder: str = "" # pronunciation dictionaries (.txt) live here ("" = none chosen)
     try_text: str = "How shall we know the past, and how date it?"   # Named voices → Try it
     sample_format: str = "wav"      # Named voices → Save sample
     samples_folder: str = ""        # where samples were last saved

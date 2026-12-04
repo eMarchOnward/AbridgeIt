@@ -153,6 +153,13 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
             clips[s.id] = audio
             words_done += len(s.text.split())
     else:
+        # a voice that says when each word is spoken (Edge): each piece's sentence cuts come from that, kept
+        # beside its audio; a piece made before, without them, is spoken again (it costs nothing)
+        from .speech.engines import engine_info
+        try:
+            timed = engine_info(voices.tts_settings(profile, settings).engine).word_timings
+        except Exception:  # noqa: BLE001 - then the pauses decide, as for any voice
+            timed = False
         said = {s.id: _spoken(s, forms) for s in todo}
         groups = pieces_of(todo, {i: len(t) for i, t in said.items()}, piece_chars)
         jobs = []                                   # (piece, its text, its cache file)
@@ -161,6 +168,8 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
             path = cache / f"{_sentence_id(key, text, lexicon)}.flac"
             used.add(path.stem)
             jobs.append((g, text, path))
+            if timed and path.exists() and _cuts(path) is None and len([s for s in g if said[s.id]]) > 1:
+                path.unlink()
         batch = 1
         i = 0
         while i < len(jobs):
@@ -169,7 +178,7 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
             g, text, path = jobs[i]
             if path.exists() or not text:
                 audio = sf.read(path, dtype="float32")[0] if path.exists() else np.zeros(0, np.float32)
-                _place(g, audio, said, clips, within)
+                _place(g, audio, said, clips, within, _cuts(path))
                 words_done += sum(len(s.text.split()) for s in g)
                 i += 1
                 continue
@@ -180,11 +189,18 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
                 run.append(jobs[i])
                 i += 1
             sp = voice()
-            said_many = sp.speak_many if hasattr(sp, "speak_many") else (lambda ts: [sp.speak(x) for x in ts])
-            for (g, text, path), audio in zip(run, said_many([t for _, t, _ in run])):
+            if timed and hasattr(sp, "speak_timed_many"):
+                made = sp.speak_timed_many([[said[s.id] for s in g if said[s.id]] for g, _, _ in run])
+            else:
+                said_many = sp.speak_many if hasattr(sp, "speak_many") else (lambda ts: [sp.speak(x) for x in ts])
+                made = [(a, None) for a in said_many([t for _, t, _ in run])]
+            for (g, text, path), (audio, spans) in zip(run, made):
                 audio = np.asarray(audio, dtype=np.float32)
+                cuts = _timed_cuts(spans, len(audio))
+                if spans is not None:                  # timed ([] if a sentence's words weren't all found)
+                    _write_cuts(path, cuts or [])
                 sf.write(path, audio, SR, subtype="PCM_16")
-                _place(g, audio, said, clips, within)
+                _place(g, audio, said, clips, within, cuts)
                 words_done += sum(len(s.text.split()) for s in g)
             report()
 
@@ -248,18 +264,50 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
             ver.segments = segments_from_times(al, ver.keep)
             store.save_version_data(ch, ver)
     # old clips from other voices or text are dropped
-    for f in cache.glob("*.flac"):
+    for f in [*cache.glob("*.flac"), *cache.glob("*.json")]:
         if f.stem not in used and not _recent(f):
             f.unlink(missing_ok=True)
     progress(f"Narrated {len(todo)} sentences, {len(audio) / SR / 60:.1f} min.", 1.0)
     return al
 
 
-def _place(group: list, audio: np.ndarray, said: dict[int, str], clips: dict, within: dict) -> None:
+def _timed_cuts(spans, n: int) -> list[int] | None:
+    """Where to cut a piece between its sentences (samples), from when the voice said each one: in the middle
+    of the pause between one sentence's last word and the next one's first. None without every sentence's time."""
+    if not spans or len(spans) < 2 or any(s is None for s in spans):
+        return None
+    cuts = []
+    for (_, end), (start, _) in zip(spans, spans[1:]):
+        at = round((end + max(end, start)) / 2 * SR)
+        cuts.append(min(n, max(cuts[-1] if cuts else 0, at)))
+    return cuts
+
+
+def _cuts(path) -> list[int] | None:
+    """The sentence cuts kept beside a piece's audio (from the voice's word timings), if there are any."""
+    import json
+    try:
+        return [int(c) for c in json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))["cuts"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _write_cuts(path, cuts: list[int]) -> None:
+    import json
+    path.with_suffix(".json").write_text(json.dumps({"cuts": cuts}), encoding="utf-8")
+
+
+def _place(group: list, audio: np.ndarray, said: dict[int, str], clips: dict, within: dict,
+           timed: list[int] | None = None) -> None:
     """A piece's audio cut between its sentences: each sentence's clip, and where its speech is in it
-    (with the piece's first sentence's id, so sentences of one piece are known)."""
+    (with the piece's first sentence's id, so sentences of one piece are known). timed: the cuts from the
+    voice's word timings; else they're found in the pauses."""
     sents = [s for s in group if said[s.id]]
-    cuts = [0, *split_points(audio, [len(said[s.id]) for s in sents], SR), len(audio)]
+    if timed is not None and len(timed) == len(sents) - 1:
+        inner = timed
+    else:
+        inner = split_points(audio, [len(said[s.id]) for s in sents], SR)
+    cuts = [0, *inner, len(audio)]
     for s in group:
         if not said[s.id]:                       # nothing to say: no audio
             clips[s.id] = np.zeros(0, np.float32)

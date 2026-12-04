@@ -516,7 +516,7 @@ class SettingsDialog(QDialog):
         form.addRow("", _note("Default runs Kokoro on the CPU. GPU providers appear only with a GPU build of ONNX "
                               "Runtime (such as onnxruntime-directml)."))
         form.addRow("Dictionaries folder", self._browse_row(self.dict_folder, folder=True))
-        form.addRow("", _note("Pronunciation dictionaries (.txt) live here. Empty: NarrateIt's, while it has one."))
+        form.addRow("", _note("Pronunciation dictionaries (.txt) live here."))
         form.addRow("", windows)
         page = _page(form)
         for lbl in page.findChildren(QLabel):
