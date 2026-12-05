@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog,
                                QSizePolicy, QSlider, QSplitter, QTextBrowser, QTextEdit, QVBoxLayout, QWidget)
 
 from .. import bridge_audio, recap, skipsilence, summary as sm, summary_audio as sa, summary_doc as sd, voices
@@ -128,6 +128,54 @@ class AudiobookWorker(QObject):
             self.finished.emit(f"The audiobook couldn't be exported.\n\n{type(exc).__name__}: {exc}", False)
 
 
+class ChaptersDialog(QDialog):
+    """Tick the chapters a summary covers."""
+
+    def __init__(self, chapters: list, checked: list[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Chapters to summarize")
+        self.stems = [c.path.stem for c in chapters]
+        self.all = QCheckBox("All chapters")
+        self.all.setTristate(False)
+        self.list = QListWidget()
+        for n, c in enumerate(chapters, 1):
+            item = QListWidgetItem(f"{n}. {c.title}")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if c.path.stem in set(checked) else Qt.Unchecked)
+            self.list.addItem(item)
+        self.list.itemChanged.connect(self._sync)
+        self.all.clicked.connect(self._all)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.all)
+        lay.addWidget(self.list)
+        lay.addWidget(self.buttons)
+        self.resize(460, 520)
+        self._sync()
+
+    def picked(self) -> list[str]:
+        return [st for n, st in enumerate(self.stems) if self.list.item(n).checkState() == Qt.Checked]
+
+    def _all(self, on: bool):
+        self.list.blockSignals(True)
+        for n in range(self.list.count()):
+            self.list.item(n).setCheckState(Qt.Checked if on else Qt.Unchecked)
+        self.list.blockSignals(False)
+        self._sync()
+
+    def _sync(self, *_):
+        n = len(self.picked())
+        self.all.setChecked(n == len(self.stems))
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(n > 0)
+
+    @classmethod
+    def pick(cls, chapters: list, checked: list[str], parent=None) -> list[str] | None:
+        dlg = cls(chapters, checked, parent)
+        return dlg.picked() if dlg.exec() == QDialog.Accepted else None
+
+
 class SummaryDialog(QDialog):
     """Length, instructions and the likely cost, before anything is spent."""
 
@@ -176,9 +224,18 @@ class SummaryDialog(QDialog):
         self.cost = QLabel()
         self.cost.setWordWrap(True)
         self.cost.setObjectName("DropHint")
+        # which chapters: the whole book, through a chapter (what's been read), or a hand-picked set
+        self.every = sm.reads(book)
+        self.saved_stems = [st for st in saved.get("chapters") or [] if st in {c.path.stem for c in self.every}]
+        self.chapters = QComboBox()
+        self.chapters.setToolTip("Summarize only part of the book, e.g. the chapters you read a while ago, to catch "
+                                 "up before carrying on. A new summary replaces the one the book has.")
+        self._fill_chapters(self.saved_stems)
+        self.chapters.currentIndexChanged.connect(self._chapters_changed)
         form = QFormLayout()
         form.addRow("Kind", self.kind)
         form.addRow("Make", self.what)
+        form.addRow("Chapters", self.chapters)
         form.addRow("Length", self.length)
         self.form = form
         form.addRow("Style", self.style_box)
@@ -204,6 +261,48 @@ class SummaryDialog(QDialog):
     def fiction(self) -> bool:
         return self.kind.currentData() == "fiction"
 
+    # ---- chapters
+    CHOOSE = "choose"
+
+    def _fill_chapters(self, stems: list[str]):
+        """Whole book, "Through chapter n" for each, a hand-picked set (if that's what's chosen), Choose…"""
+        order = [c.path.stem for c in self.every]
+        self.chapters.blockSignals(True)
+        self.chapters.clear()
+        self.chapters.addItem("Whole book", [])
+        for n, c in enumerate(self.every, 1):
+            if n < len(self.every):
+                self.chapters.addItem(f"Through chapter {n}: {c.title}", order[:n])
+        picked = [st for st in order if st in set(stems)]
+        at = 0
+        if picked and len(picked) < len(order):
+            if picked == order[:len(picked)]:
+                at = len(picked)
+            else:
+                self.chapters.addItem(f"{len(picked)} chosen chapters", picked)
+                at = self.chapters.count() - 1
+        self.chapters.addItem("Choose chapters…", self.CHOOSE)
+        self.chapters.setCurrentIndex(at)
+        self._chapters_at = at
+        self.chapters.blockSignals(False)
+
+    def stems(self) -> list[str]:
+        """The chosen chapters' file stems; empty for the whole book."""
+        data = self.chapters.currentData()
+        return [] if data == self.CHOOSE else list(data or [])
+
+    def _chapters_changed(self, _=None):
+        if self.chapters.currentData() == self.CHOOSE:
+            self.chapters.blockSignals(True)
+            self.chapters.setCurrentIndex(self._chapters_at)          # back to what it was, unless one is chosen
+            self.chapters.blockSignals(False)
+            picked = ChaptersDialog.pick(self.every, self.stems() or [c.path.stem for c in self.every], self)
+            if picked is None:
+                return
+            self._fill_chapters(picked if len(picked) < len(self.every) else [])
+        self._chapters_at = self.chapters.currentIndex()
+        self._fill()
+
     def _fill(self, *_):
         f = self.fiction()
         self.intro.setText(
@@ -217,13 +316,14 @@ class SummaryDialog(QDialog):
         self.length.blockSignals(True)
         self.length.clear()
         for key, (label, _) in mod.LENGTHS.items():
-            words = mod.estimate(self.book, key)["summary"]
+            words = (recap.estimate(self.book, key) if f else sm.estimate(self.book, key, self.stems()))["summary"]
             self.length.addItem(f"{label}: about {round(words, -2):,} words, {round(words / WPM)} minutes to read" if f else
                                 f"{label}: about {round(words, -2):,} words in full, {round(words / WPM)} minutes to read", key)
         self.length.setCurrentIndex(max(0, self.length.findData(self.saved_length)))
         self.length.blockSignals(False)
         self.form.setRowVisible(self.style_box, not f)
         self.form.setRowVisible(self.what, not f)
+        self.form.setRowVisible(self.chapters, not f)     # a recap goes as far as the reader's place instead
         self.speak.setVisible(not f)                     # a recap is narrated up to the reader's place, later
         self.reread.setVisible(self.redo and self.was == self.kind.currentData())
         self.reread.setText("Read the book again (otherwise what was read is kept where it still fits, which costs less)"
@@ -234,6 +334,7 @@ class SummaryDialog(QDialog):
     def _update(self):
         brief = self.what.currentData() == "brief"
         self.form.setRowVisible(self.length, self.fiction() or not (brief and self.redo))
+        self.form.setRowVisible(self.chapters, not self.fiction() and not (brief and self.redo))
         if self.fiction():
             e = recap.estimate(self.book, self.length.currentData())
             n = len(list((sm.folder(self.book) / "parts").glob("*.json")))
@@ -243,7 +344,7 @@ class SummaryDialog(QDialog):
                 "minutes." + (f" {n} parts are already saved." if n else "")
                 + (" It replaces the summary this book has." if self.redo and self.was != "fiction" else ""))
             return
-        e = sm.estimate(self.book, self.length.currentData())
+        e = sm.estimate(self.book, self.length.currentData(), self.stems())
         n = sm.started(self.book)
         if brief:
             e["summary"], e["dollars"] = 1100, sm.brief_dollars(self.book)
@@ -259,13 +360,15 @@ class SummaryDialog(QDialog):
         self.cost.setText(
             f"Reads {e['chapters']} chapters, {e['words']:,} words. From nothing it takes roughly "
             f"${e['dollars']:.2f} {_price_note()} and 15–25 minutes."
-            + (f" Notes on {n} chapters are already saved." if n else ""))
+            + (f" Notes on {n} chapters are already saved." if n else "")
+            + (" It replaces the summary this book has." if self.redo and self.was == "nonfiction"
+               and self.stems() != self.saved_stems else ""))
 
     def options(self) -> sm.Options:
         return sm.Options(self.length.currentData(), self.instructions.toPlainText().strip(),
                           Settings.load().chapter_model(),
                           "plain" if self.fiction() else self.style_box.currentData(),
-                          self.listening.isChecked())
+                          self.listening.isChecked(), [] if self.fiction() else self.stems())
 
     def fresh(self) -> str:
         if not self.redo or self.was != self.kind.currentData():
@@ -387,6 +490,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
     theme_changed = Signal(str)
     style_changed = Signal()
     open_in_book = Signal(object, str, int)      # Book, chapter stem, sentence id
+    continue_in_book = Signal(object, str)       # Book, chapter stem: carry on reading there, after a partial summary
     redo_requested = Signal(object)              # Book
     deleted = Signal(object)
     narrate_requested = Signal(object, object)   # Book, the items to speak (None: all of a nonfiction summary)
@@ -459,6 +563,9 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         self.whole_btn.clicked.connect(self._set_whole)
         bl.addWidget(self.place_btn, 0, Qt.AlignTop)
         bl.addWidget(self.whole_btn, 0, Qt.AlignTop)
+        self.continue_btn = button("", accent=True)
+        self.continue_btn.clicked.connect(self._continue)
+        bl.addWidget(self.continue_btn, 0, Qt.AlignTop)
         self.narrate_btn = button("Narrate…")
         self.narrate_btn.clicked.connect(self._narrate)
         self.stop_btn = button("Stop")
@@ -663,6 +770,12 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             self.whole = self.whole and recap.finished(self.book, self.data)
             self._show_again()
 
+    def _continue(self):
+        nxt = sm.next_chapter(self.book, self.full or self.short)
+        if nxt is not None:
+            self._stop()
+            self.continue_in_book.emit(self.book, nxt.path.stem)
+
     def _set_whole(self):
         self.whole = self.whole_btn.isChecked()
         self._show_again()
@@ -707,6 +820,8 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             e.load(files, segments, start)
             e.set_rate(self.rate)
             meta.insert(2, f"{fmt_time(e.total)} to listen to")
+        if not self.fiction and (part := sm.coverage(book, self.full or self.short)):
+            meta.insert(0, part)
         self.meta.setText(" · ".join(meta))
         self._buttons()
 
@@ -720,6 +835,12 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         some = sa.started(self.book)
         self.place_btn.setVisible(self.fiction)
         self.whole_btn.setVisible(self.fiction)
+        nxt = None if self.fiction else sm.next_chapter(self.book, self.full or self.short)
+        self.continue_btn.setVisible(nxt is not None)
+        if nxt is not None:
+            self.continue_btn.setText(f"Continue with “{nxt.title}” ▶")
+            self.continue_btn.setToolTip("This summary covers the book up to here: carry on reading or listening "
+                                         "from the next chapter")
         if self.fiction:
             at = self.data["parts"][self.through - 1]["place"]["end"] if self.through else 0
             self.place_btn.setText(f"Read: {at:.0%} ▾")
@@ -1298,17 +1419,22 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             return "Recap" if self.whole else "Story so far"
         return "Brief" if self.brief else "Summary"
 
+    def _named(self) -> str:
+        """_what, with the part of the book a partial summary covers: "Summary, chapters 1–14 of 30"."""
+        part = "" if self.fiction else sm.coverage(self.book, self.full or self.short)
+        return f"{self._what()}, {part[0].lower() + part[1:]}" if part else self._what()
+
     def _export_epub(self):
         from .. import summary_epub
         what = self._what()
-        name = re.sub(r'[<>:"/\\|?*]+', "", self.book.display_title) + f" - {what}.epub"
+        name = re.sub(r'[<>:"/\\|?*]+', "", self.book.display_title) + f" - {self._named()}.epub"
         start = Path(self.settings.export_dir) if self.settings.export_dir else self.book.folder.parent
         path, _ = QFileDialog.getSaveFileName(self, "Export as EPUB", str(start / name), "EPUB (*.epub)")
         if not path:
             return
         try:
             part = summary_epub.Part(self.book, self.doc, what, summary_epub.book_cover(self.book))
-            summary_epub.write([part], Path(path).with_suffix(".epub"), f"{self.book.display_title} ({what})",
+            summary_epub.write([part], Path(path).with_suffix(".epub"), f"{self.book.display_title} ({self._named()})",
                                sm.author(self.book))
         except OSError as exc:
             QMessageBox.warning(self, "Export as EPUB", str(exc))
@@ -1330,7 +1456,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
                     "it now? Export it when that's finished.") == QMessageBox.Yes:
                 self._narrate()
             return
-        name = re.sub(r'[<>:"/\\|?*]+', "", self.book.display_title) + f" - {what}.m4b"
+        name = re.sub(r'[<>:"/\\|?*]+', "", self.book.display_title) + f" - {self._named()}.m4b"
         start = self.settings.audiobook_base(self.book.folder.parent)
         path, _ = QFileDialog.getSaveFileName(self, "Export as audiobook", str(start / name), "Audiobook (*.m4b)")
         if not path:
@@ -1345,7 +1471,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         dlg.setAutoClose(False)
         dlg.setAutoReset(False)
         worker = self._export_worker = AudiobookWorker(self.book, args, dest,
-                                                       f"{self.book.display_title} ({what})")
+                                                       f"{self.book.display_title} ({self._named()})")
         thread = self._export_thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)

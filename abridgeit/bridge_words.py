@@ -26,7 +26,8 @@ from typing import Callable
 from .library import Book
 
 Progress = Callable[[str, float], None]
-WORD = re.compile(r"[^\W\d_][^\W\d_']*")       # letters, accented ones too (José, Ahuachapán)
+WORD = re.compile(r"[^\W\d_](?:[^\W\d_]|'(?=[^\W\d_]))*")    # letters, accented ones too (José, Ahuachapán),
+                                                              # with apostrophes inside (isn't, O'Brien)
 BATCH = 250                        # words sent to the AI in one request
 SOURCES = {"bridges": "Bridges", "chapters": "Chapter text", "summary": "Summary"}
 
@@ -147,7 +148,7 @@ def candidates(texts: list[str], known: Callable[[str], bool], listed: set[str])
         flat = text.replace("’", "'")
         for m in WORD.finditer(flat):
             w = re.sub(r"'s?$", "", m.group())          # possessives: Gurgeh's -> Gurgeh
-            if len(w) < 2 or "'" in w:
+            if len(w) < 2:
                 continue
             lc = w.lower()
             if lc in listed:

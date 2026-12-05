@@ -99,3 +99,12 @@ def test_words_from_chapter_text_skip_what_a_dictionary_has(tmp_path):
     shared.write_text("Zorblax = ZOR blaks\n", encoding="utf-8")
     assert "Zorblax" not in [w.word for w in bw.unknown(book, s, source="chapters", chapters=[ch], also=[str(shared)])]
     assert bw.chapters_narrated(book, [ch]) == []                 # not narrated yet
+
+
+def test_contractions_are_whole_words():
+    from abridgeit.bridge_words import candidates
+    text = "It isn’t true, I’ll say, we’ve seen O’Brien’s notes and the dogs’ bones."
+    words = [w.word for w in candidates([text], lambda w: False, set())]
+    assert "isn't" in words and "I'll" in words and "we've" in words and "O'Brien" in words
+    assert not {"isn", "ll", "ve", "Brien"} & set(words)
+    assert "dogs" in words

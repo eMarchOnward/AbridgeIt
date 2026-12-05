@@ -98,6 +98,78 @@ class _SayAll(QObject):
             self.done.emit(f"{type(exc).__name__}: {exc}")
 
 
+GAP = 0.6                                    # seconds between one word and the next in Play all
+
+
+class _Stream(QObject):
+    """One open sound output for Play all. Each word, and the pause after it, is written into it as it's
+    made, so the sound device isn't closed and opened again between words (which made a little blip). While
+    the next word is still being made, silence keeps it going. reached(item) when an item starts being heard;
+    finished() after the last, once close() has said nothing more is coming."""
+    reached = Signal(int)
+    finished = Signal()
+
+    def __init__(self, sr: int, parent=None):
+        super().__init__(parent)
+        from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+        fmt = QAudioFormat()
+        fmt.setSampleRate(sr)
+        fmt.setChannelCount(1)
+        fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        self.sr = sr
+        self.sink = QAudioSink(QMediaDevices.defaultAudioOutput(), fmt, self)
+        self.sink.setBufferSize(sr * 2 // 4)                   # a quarter of a second
+        self.io = self.sink.start()
+        self.pending = bytearray()                              # made, not yet handed to the device
+        self.written = 0                                        # bytes handed to the device
+        self.marks: list[tuple[int, int]] = []                  # (byte where an item starts, item)
+        self.closed = False
+        self.timer = QTimer(self)
+        self.timer.setInterval(20)
+        self.timer.timeout.connect(self._pump)
+        self.timer.start()
+
+    def add(self, item: int, samples, gap: float) -> None:
+        import numpy as np
+        pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+        self.marks.append((self.written + len(self.pending), item))
+        self.pending += pcm + bytes(2 * int(gap * self.sr))
+
+    def close(self) -> None:
+        self.closed = True
+
+    def _pump(self) -> None:
+        if self.io is None:
+            return
+        free = self.sink.bytesFree() & ~1
+        if free and not self.pending and not self.closed:
+            self.pending += bytes(min(free, 2 * self.sr // 50))     # waiting for the next word: silence
+        if free and self.pending:
+            n = self.io.write(bytes(self.pending[:free]))
+            if n > 0:
+                del self.pending[:n]
+                self.written += n
+        heard = self.sink.processedUSecs() * self.sr // 1_000_000 * 2
+        while self.marks and self.marks[0][0] <= heard:
+            self.reached.emit(self.marks.pop(0)[1])
+        if self.closed and not self.pending and not self.marks and heard >= self.written:
+            self.timer.stop()
+            self.finished.emit()
+
+    def pause(self) -> None:
+        self.timer.stop()
+        self.sink.suspend()
+
+    def resume(self) -> None:
+        self.sink.resume()
+        self.timer.start()
+
+    def stop(self) -> None:
+        self.timer.stop()
+        self.sink.stop()
+        self.io = None
+
+
 def sources(book: Book) -> list[str]:
     """What this book has to look for words in."""
     from .. import summary as sm
@@ -201,12 +273,8 @@ class PronunciationDialog(QDialog):
         for w in (self.play_now, self.play_fix, self.play_all):
             w.setEnabled(False)
         # Play all: "off", "playing" or "paused"; the words' clips by row as they're made
-        self._all_state, self._all_order, self._all_pos, self._all_clips = "off", [], 0, {}
-        self._all_current, self._all_waiting, self._say_all = False, False, None
-        self._gap = QTimer(self)
-        self._gap.setSingleShot(True)
-        self._gap.setInterval(600)              # between one word and the next
-        self._gap.timeout.connect(self._all_next)
+        self._all_state, self._all_order, self._all_pos = "off", [], 0
+        self._say_all, self._stream = None, None
 
         self.also = QComboBox()
         self.also.addItem("This book's dictionary only", "")
@@ -435,16 +503,14 @@ class PronunciationDialog(QDialog):
             self.status.setText(f"Couldn't speak: {error}")
             return
         self.status.setText("")
-        self._play_file(path, False)
+        self._play_file(path)
 
-    def _play_file(self, path: str, from_all: bool):
+    def _play_file(self, path: str):
         from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
         if self._player is None:
             self._player = QMediaPlayer(self)
             self._out = QAudioOutput(self)
             self._player.setAudioOutput(self._out)
-            self._player.mediaStatusChanged.connect(self._media_status)
-        self._all_current = from_all
         self._player.stop()
         self._player.setSource(QUrl())
         self._player.setSource(QUrl.fromLocalFile(path))
@@ -457,11 +523,8 @@ class PronunciationDialog(QDialog):
         elif self._all_state == "paused":
             self._all_state = "playing"
             self.play_all.setText("⏸  Pause")
-            if self._all_current and self._player is not None \
-                    and self._player.playbackState() == self._player.PlaybackState.PausedState:
-                self._player.play()
-            else:
-                self._all_next()
+            if self._stream is not None:
+                self._stream.resume()
         else:
             self._all_start()
 
@@ -470,8 +533,8 @@ class PronunciationDialog(QDialog):
         words = [w for w in words if w[2]]
         if not words:
             return
-        self._all_order, self._all_pos, self._all_clips = [w[0] for w in words], 0, {}
-        self._all_state, self._all_waiting = "playing", True
+        self._all_order, self._all_pos = [w[0] for w in words], 0
+        self._all_state = "playing"
         self.play_all.setText("⏸  Pause")
         self.status.setText("Speaking the fixed words… (the first takes a little while the voice loads)")
         self._say_all = say = _SayAll(self.book, self.settings, words, self._role())
@@ -481,49 +544,47 @@ class PronunciationDialog(QDialog):
         t.start()
 
     def _all_ready(self, row: int, path: str):
-        self._all_clips[row] = path
-        if self._all_waiting and self._all_state == "playing":
-            self._all_next()
+        """A word is made: into the stream, with the pause after it (the stream opens with the first)."""
+        if self._all_state == "off":
+            return
+        import soundfile as sf
+        samples, sr = sf.read(path, dtype="float32")
+        if self._stream is None:
+            self._stream = _Stream(sr, self)
+            self._stream.reached.connect(self._all_reached)
+            self._stream.finished.connect(self._all_stop)
+            if self._all_state == "paused":
+                self._stream.pause()
+        self._stream.add(row, samples, GAP)
 
     def _all_made(self, error: str):
         if error:
             self.status.setText(f"Couldn't speak: {error}")
             self._all_stop()
-
-    def _all_next(self):
-        """The next word, if it's been made (else it plays as soon as it is)."""
-        if self._all_state != "playing":
-            return
-        if self._all_pos >= len(self._all_order):
+        elif self._stream is not None:
+            self._stream.close()                 # nothing more is coming: it ends after the last word
+        else:
             self._all_stop()
-            return
-        row = self._all_order[self._all_pos]
-        path = self._all_clips.get(row)
-        if path is None:
-            self._all_waiting = True
-            return
-        self._all_waiting = False
+
+    def _all_reached(self, row: int):
+        """The word now being heard."""
         self._all_pos += 1
         self.status.setText(f"Playing the fixed words: {self._all_pos} of {len(self._all_order)}")
         self.table.selectRow(row)
         self.table.scrollToItem(self.table.item(row, 0))
-        self._play_file(path, True)
-
-    def _media_status(self, status):
-        from PySide6.QtMultimedia import QMediaPlayer
-        if status == QMediaPlayer.MediaStatus.EndOfMedia and self._all_current and self._all_state == "playing":
-            self._gap.start()
 
     def _all_pause(self):
         self._all_state = "paused"
-        self._gap.stop()
-        if self._all_current and self._player is not None:
-            self._player.pause()
+        if self._stream is not None:
+            self._stream.pause()
         self.play_all.setText("▶  Resume")
 
     def _all_stop(self):
-        self._all_state, self._all_current, self._all_waiting = "off", False, False
-        self._gap.stop()
+        self._all_state = "off"
+        if self._stream is not None:
+            self._stream.stop()
+            self._stream.deleteLater()
+            self._stream = None
         if self._say_all is not None:
             self._say_all.stop = True
         self.play_all.setText("▶  Play all (fixed)")

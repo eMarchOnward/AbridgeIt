@@ -18,7 +18,7 @@ from statistics import median
 
 from .notes import NOTE_LINE, REF_PATTERN
 
-NOT_READ = re.compile(r"^(\d+\W+)?(contents|index|notes|endnotes|footnotes|(selected |select )?bibliography|references|"
+NOT_READ = re.compile(r"^(\d+\W+)?(contents|index|notes(\s*[:–—-].*|\s+\d+|\s+to\s.*)?|endnotes|footnotes|(selected |select )?bibliography|references|"
                       r"glossary|sources.*|further reading)$", re.I)      # left whole, however long
 HUGE = 40_000              # a chapter this long is divided
 LONG = 25_000              # if most of the book is in chapters longer than this, it has no usable ones…

@@ -491,6 +491,7 @@ def export(book: Book, rows: list[ChapterRow], out: Path, progress: Progress = l
     bridge_style: how bridges look, "italic" or "accented" (as in the reader's Aa → Summary text)."""
     from .epub import book_chunks
     from . import _epub2md as e2m
+    from . import epub as ep
     progress("Reading the EPUB…", 0.05)
     chunks = book_chunks(book)
     choice = {r.number - 1: r.choice for r in rows}
@@ -509,7 +510,7 @@ def export(book: Book, rows: list[ChapterRow], out: Path, progress: Progress = l
         spine, _toc = e2m.parse_opf(zin, opf_path)
         pages: list[_Page] = []
         for name in spine:
-            if name.lower().endswith((".html", ".htm", ".xhtml")):
+            if name.lower().endswith(ep.PAGES):
                 try:
                     page = _load_page(name, zin.read(name))
                 except KeyError:

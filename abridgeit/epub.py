@@ -13,7 +13,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Comment
 
 from . import _epub2md as e2m
 from . import divide, notes
@@ -24,6 +24,7 @@ _BREAK = "@@ABRIDGEIT_BREAK_{}@@"
 _SYMBOL_LINK = re.compile(rb"<a\s[^>]*href=[\"'][^\"'#]+#[^>]*>\s*(?:<(?:sup|span|em|i|b)\b[^>]*>\s*)*"
                           rb"(?:[*]|\xe2\x80[\xa0\xa1]|&#8224;|&dagger;)")       # a link reading * or †, to another page
 _BREAK_RE = re.compile(r"@@ABRIDGEIT_BREAK_(\d+)@@")
+PAGES = (".html", ".htm", ".xhtml", ".xml")   # what a spine page can end with (some publishers use .xml)
 FIGURE = "⟦⟧"      # where a picture or rule was, in figures mode: no word characters, so word counts
                             # (and so how chapters are split and merged) are the same as without it
 
@@ -157,7 +158,7 @@ def read_chunks(epub_path: Path, divided: bool = False, figures: list | None = N
         # footnotes in a file of their own: rare, so every page is read at once only if a link looks like one
         raw = {}
         for x in spine:
-            if x.lower().endswith((".html", ".htm", ".xhtml")):
+            if x.lower().endswith(PAGES):
                 try:
                     raw[posixpath.normpath(x)] = zf.read(x)
                 except KeyError:
@@ -169,7 +170,7 @@ def read_chunks(epub_path: Path, divided: bool = False, figures: list | None = N
 
         stream: list[str] = []
         for n, file_path in enumerate(spine):
-            if not file_path.lower().endswith((".html", ".htm", ".xhtml")):
+            if not file_path.lower().endswith(PAGES):
                 continue
             norm = posixpath.normpath(file_path)
             if norm not in raw:
@@ -177,6 +178,8 @@ def read_chunks(epub_path: Path, divided: bool = False, figures: list | None = N
             soup = pages.get(norm) or BeautifulSoup(raw[norm], "html.parser")
             for tag in soup(["script", "style", "title", "meta", "noscript"]):
                 tag.decompose()
+            for comment in soup.find_all(string=lambda t: isinstance(t, Comment)):
+                comment.extract()                          # <!-- ... -->, sometimes old markup left in
             if divided:
                 # files that a conversion tool cut for size aren't chapters
                 cut = "_split_" in norm and soup.find(list(e2m.HEADING_TAGS)) is None

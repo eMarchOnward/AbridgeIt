@@ -166,6 +166,7 @@ class Options:
     model: str = ""
     style: str = "plain"             # or "match", "simpler" (summary_style.py)
     listening: bool = False          # written to be heard (summaries made before this weren't)
+    chapters: list = field(default_factory=list)   # the chapters' file stems to summarize; none: the whole book
 
 
 @dataclass
@@ -250,14 +251,56 @@ def reads(book: Book) -> list[Chapter]:
     return [c for c in book.chapters() if not NOT_READ.match(c.title.strip()) and c.words() >= MIN_CHAPTER]
 
 
+def chosen(book: Book, stems: list | None = None) -> list[Chapter]:
+    """The chapters a summary of these (file stems) reads: the whole book if none are given (or none are left)."""
+    every = reads(book)
+    picked = [c for c in every if c.path.stem in set(stems or [])]
+    return picked or every
+
+
+def coverage(book: Book, s: dict | None) -> str:
+    """What part of the book a summary covers, e.g. "Chapters 1–14 of 30"; "" for the whole book."""
+    every = reads(book)
+    stems = set(((s or {}).get("options") or {}).get("chapters") or [])
+    at = [n for n, c in enumerate(every, 1) if c.path.stem in stems]
+    if not at or len(at) == len(every):
+        return ""
+    if at == list(range(1, len(at) + 1)):
+        return f"Chapters 1–{at[-1]} of {len(every)}" if len(at) > 1 else f"Chapter 1 of {len(every)}"
+    return f"{len(at)} of {len(every)} chapters"
+
+
+def next_chapter(book: Book, s: dict | None) -> Chapter | None:
+    """The chapter after the last one a partial summary covers: where the reader carries on."""
+    every = reads(book)
+    stems = set(((s or {}).get("options") or {}).get("chapters") or [])
+    at = [n for n, c in enumerate(every) if c.path.stem in stems]
+    if not at or len(at) == len(every) or at[-1] + 1 >= len(every):
+        return None
+    return every[at[-1] + 1]
+
+
+def _part_note(book: Book, chapters: list[Chapter]) -> str:
+    """For the writing steps of a summary of part of the book (the notes on each chapter don't change)."""
+    every = reads(book)
+    if len(chapters) == len(every):
+        return ""
+    last = chapters[-1].title
+    return (f"\nTHIS SUMMARY COVERS PART OF THE BOOK: {len(chapters)} of its {len(every)} chapters, through "
+            f"“{last}”, the part the reader has read. Summarize these chapters as they stand; don't describe the "
+            "book as a whole or what its later chapters do.\n")
+
+
 def target_words(book_words: int, length: str) -> int:
     return int(min(MAX_WORDS, max(MIN_WORDS, book_words * LENGTHS.get(length, LENGTHS["standard"])[1])))
 
 
-def estimate(book: Book, length: str) -> dict:
-    """Roughly what a summary will take: words read, words written, dollars at API prices."""
-    words = sum(c.words() for c in reads(book))
-    n = len(reads(book))
+def estimate(book: Book, length: str, stems: list | None = None) -> dict:
+    """Roughly what a summary will take: words read, words written, dollars at API prices. stems: the chapters
+    chosen (none: the whole book)."""
+    chapters = chosen(book, stems)
+    words = sum(c.words() for c in chapters)
+    n = len(chapters)
     out = target_words(words, length)
     written = n * 1100 + 1200 + out * 0.8
     read_again = n * 1000 + out * 3
@@ -372,7 +415,7 @@ def make(book: Book, opt: Options, progress: Progress = lambda *_: None,
             for f in (root / d).glob("*.json"):
                 f.unlink()
         (root / "outline.json").unlink(missing_ok=True)
-    chapters = reads(book)
+    chapters = chosen(book, opt.chapters)
     if not chapters:
         raise ValueError("This book has no chapters to summarize.")
     name = dict(book=book.title or book.folder.name, author=author(book) or "unknown author")
@@ -414,6 +457,7 @@ def make(book: Book, opt: Options, progress: Progress = lambda *_: None,
         progress("Studying how the book is written…", 0.61)
     style = listening_text(opt) + style_text(book, opt, lambda: styles.passages([(st, sents[st]) for st in notes],
                                                           {c.path.stem: c.title for c in chapters}))
+    style += _part_note(book, chapters)
 
     # 2. outline
     number = {stem: n + 1 for n, stem in enumerate(notes)}

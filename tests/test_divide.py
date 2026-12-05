@@ -94,3 +94,10 @@ def test_runaway_chapters_are_the_ones_far_longer_than_the_rest():
     assert runaway(novel) == []                                     # a novel in a few long parts
     assert runaway([("Notes", 100), ("The whole book", 90_000)]) == [1]    # no contents at all
     assert runaway([("Long", 30_000)] + [("Short", 2_000)] * 10) == []     # long, but not far too long
+
+
+def test_notes_sections_however_titled_are_not_read():
+    for title in ["Notes", "Notes 3", "Notes: Introduction", "Notes to Chapter 2", "12. Notes"]:
+        assert dv.NOT_READ.match(title), title
+    for title in ["Notes from Underground", "Notes on a Scandal", "Chapter 3"]:
+        assert not dv.NOT_READ.match(title), title

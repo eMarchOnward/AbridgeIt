@@ -165,6 +165,7 @@ class MainWindow(QMainWindow):
             self.summary.theme_changed.connect(self.set_theme)
             self.summary.style_changed.connect(lambda: self.player and self.player.view.apply_style())
             self.summary.open_in_book.connect(self._open_in_book)
+            self.summary.continue_in_book.connect(self._continue_in_book)
             self.summary.redo_requested.connect(self._make_summary)
             self.summary.deleted.connect(lambda _: self.refresh())
             self.summary.narrate_requested.connect(self._narrate_summary)
@@ -213,6 +214,12 @@ class MainWindow(QMainWindow):
             return
         self._ensure_player()
         self.player.open_at(book, ch, sid)
+
+    def _continue_in_book(self, book: Book, stem: str):
+        """After a summary of part of the book: the book from the next chapter, as it's usually played."""
+        ch = next((c for c in book.chapters() if c.path.stem == stem), None)
+        if ch is not None:
+            self.open_player(book, ch)
 
     def _back_to_summary(self):
         if self.summary is not None and self.summary.data:

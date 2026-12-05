@@ -203,12 +203,8 @@ def test_abridged_length_adds_spoken_bridges_and_estimates_the_rest(tmp_path):
     assert estimated and seconds == pytest.approx(800 + 4 * guess)
 
 
-def test_a_contents_entry_can_point_at_a_whole_page(tmp_path):
-    """Calibre puts a page's id on its <body>: each such page still starts its own chapter."""
-    from abridgeit.epub import read_chunks
-    pages = [("p1.xhtml", "Preface", "pre"), ("p2.xhtml", "The Conceit of Hindsight", "con"),
-             ("p3.xhtml", "The General Prologue", "gen")]
-    path = tmp_path / "calibre.epub"
+def _epub(path, pages, body):
+    """A small EPUB of (file, contents title, id) pages; body(title, id) is each page's <body>."""
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("mimetype", "application/epub+zip")
         z.writestr("META-INF/container.xml",
@@ -225,5 +221,24 @@ def test_a_contents_entry_can_point_at_a_whole_page(tmp_path):
         z.writestr("nav.xhtml", '<html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>'
                                 f'{links}</ol></nav></body></html>')
         for f, t, i in pages:
-            z.writestr(f, f'<html><head><title>x</title></head><body id="{i}"><p>{t.upper()}</p><p>{LOREM}</p></body></html>')
+            z.writestr(f, f'<html><head><title>x</title></head>{body(t, i)}</html>')
+    return path
+
+
+def test_a_contents_entry_can_point_at_a_whole_page(tmp_path):
+    """Calibre puts a page's id on its <body>: each such page still starts its own chapter."""
+    from abridgeit.epub import read_chunks
+    pages = [("p1.xhtml", "Preface", "pre"), ("p2.xhtml", "The Conceit of Hindsight", "con"),
+             ("p3.xhtml", "The General Prologue", "gen")]
+    path = _epub(tmp_path / "calibre.epub", pages, lambda t, i: f'<body id="{i}"><p>{t.upper()}</p><p>{LOREM}</p></body>')
     assert [c.title for c in read_chunks(path)] == [t for _, t, _ in pages]
+
+
+def test_pages_named_xml_are_read_and_comments_left_out(tmp_path):
+    from abridgeit.epub import read_chunks
+    pages = [("c01.xml", "One", "a"), ("c02.xml", "Two", "b")]
+    path = _epub(tmp_path / "xml.epub", pages,
+                 lambda t, i: f'<body><h1 id="{i}">{t}</h1><!--<img src="old.jpg" alt="old"/>--><p>{LOREM}</p></body>')
+    chunks = read_chunks(path)
+    assert [c.title for c in chunks] == ["One", "Two"]
+    assert not any("old.jpg" in c.text for c in chunks)
