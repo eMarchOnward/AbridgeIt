@@ -201,3 +201,29 @@ def test_abridged_length_adds_spoken_bridges_and_estimates_the_rest(tmp_path):
         {"key": "k", "clips": [{"index": 0, "after": 0, "file": clip.name, "seconds": guess * 2}]}))
     seconds, estimated = b.abridged_length(2000)
     assert estimated and seconds == pytest.approx(800 + 4 * guess)
+
+
+def test_a_contents_entry_can_point_at_a_whole_page(tmp_path):
+    """Calibre puts a page's id on its <body>: each such page still starts its own chapter."""
+    from abridgeit.epub import read_chunks
+    pages = [("p1.xhtml", "Preface", "pre"), ("p2.xhtml", "The Conceit of Hindsight", "con"),
+             ("p3.xhtml", "The General Prologue", "gen")]
+    path = tmp_path / "calibre.epub"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("mimetype", "application/epub+zip")
+        z.writestr("META-INF/container.xml",
+                   '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                   '<rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/>'
+                   '</rootfiles></container>')
+        manifest = "".join(f'<item id="i{n}" href="{f}" media-type="application/xhtml+xml"/>' for n, (f, _, _) in enumerate(pages))
+        z.writestr("content.opf",
+                   '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+                   '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title></metadata>'
+                   f'<manifest>{manifest}<item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>'
+                   '</manifest><spine>' + "".join(f'<itemref idref="i{n}"/>' for n in range(len(pages))) + '</spine></package>')
+        links = "".join(f'<li><a href="{f}#{i}">{t}</a></li>' for f, t, i in pages)
+        z.writestr("nav.xhtml", '<html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>'
+                                f'{links}</ol></nav></body></html>')
+        for f, t, i in pages:
+            z.writestr(f, f'<html><head><title>x</title></head><body id="{i}"><p>{t.upper()}</p><p>{LOREM}</p></body></html>')
+    assert [c.title for c in read_chunks(path)] == [t for _, t, _ in pages]

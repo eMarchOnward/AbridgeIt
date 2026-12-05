@@ -150,6 +150,8 @@ def extract(soup: BeautifulSoup, file_path: str) -> int:
     if len(markers) >= 10 and len(markers) > words * LINKS_PER_WORD:
         return 0                                        # a contents or index page: its numbers are the point
     for a in markers:
+        if a.decomposed:
+            continue                                    # inside a link already taken out (nested links)
         if a.find_parent("nav") is not None or _is_citation(a):
             continue                                    # page lists, and citations of a reference list
         if a.get("role") == "doc-backlink" or re.search(r"backlink|rearnote|endnote", a.get("epub:type", "")):

@@ -53,10 +53,14 @@ def _mark_toc_targets(soup: BeautifulSoup, entries: list[tuple[int, str]], senti
         target = soup.find(id=fragment) or soup.find(attrs={"name": fragment})
         if not target:
             continue
-        heading = target.find_parent(list(e2m.HEADING_TAGS))
-        target = heading or target
         marker = soup.new_tag("p")
         marker.string = sentinel.format(index)
+        if target.name in ("body", "html"):       # the page itself (Calibre puts ids on <body>): at its start
+            body = soup.body or target
+            body.insert(0, marker)
+            continue
+        heading = target.find_parent(list(e2m.HEADING_TAGS))
+        target = heading or target
         target.insert_before(marker)
 
 

@@ -219,6 +219,17 @@ def _sentences(text: str) -> list[str]:
     return out + [buf] if buf else out
 
 
+def runaway(chapters: list[tuple[str, int]]) -> list[int]:
+    """Which chapters (title, words) look like several run together, as when an EPUB's table of contents
+    stops early: far too long, and far longer than the book's usual chapter (a novel in a few long parts
+    isn't). For offering to divide a book's chapters made before."""
+    read = [(i, w) for i, (t, w) in enumerate(chapters) if not NOT_READ.match(t.strip())]
+    if not read:
+        return []
+    usual = median(w for _, w in read)
+    return [i for i, w in read if w > HUGE and (len(read) < 4 or w > 3 * usual)]
+
+
 def needs_dividing(chunks) -> list[bool]:
     words = [0 if NOT_READ.match(c.title.strip()) else count(MARK.sub("", c.text)) for c in chunks]
     shapeless = sum(w for w in words if w > LONG) > sum(words) / 2

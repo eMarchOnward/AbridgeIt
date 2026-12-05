@@ -62,3 +62,12 @@ def test_notes_become_sentences_and_are_timed_where_read():
     times = dict(zip((s.id for s in body), rough_times(body, heard)))
     found = note_times(sents, [times.get(s.id) for s in sents], heard)
     assert found[3][1] == 3.0                     # "a side remark" starts at word 6: 6 * 0.5 s
+
+
+def test_a_link_inside_a_removed_link_is_skipped():
+    # a reference to another page's notes, with a second link nested in it: removing the outer one takes both
+    html = ('<html><body><p>Words of the chapter run on here.<sup><a href="notes.html#n1">'
+            '<a href="notes.html#n1">1</a></a></sup> More words.</p></body></html>')
+    soup = BeautifulSoup(html, "html.parser")
+    assert notes.extract(soup, "ch1.html") == 0
+    assert "1" not in soup.get_text()

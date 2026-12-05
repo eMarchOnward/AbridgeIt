@@ -560,6 +560,11 @@ class BookView(QWidget):
         self.match_btn = button("Match text to audio", accent=True,
                                 tip="Find every chapter in the audiobook, so it can be read along and abridged")
         self.match_btn.clicked.connect(self.match_all)
+        # shown when a chapter is far too long: usually an EPUB whose table of contents stops early
+        self.divide_btn = button("Divide long chapters…", accent=True)
+        self.divide_btn.clicked.connect(self._offer_divide)
+        self.divide_btn.hide()
+        self._divide_declined: set = set()
         self.propose_btn = button("Propose targets…", tip="Claude reads the book and proposes a % per chapter")
         self.propose_btn.clicked.connect(self.propose_dialog)
         self.pron_btn = button("Pronunciations…", tip="Find the names and unusual words the voice would guess at "
@@ -589,7 +594,7 @@ class BookView(QWidget):
         top.addWidget(settings_btn, 0, Qt.AlignTop)
         top.addWidget(folder_btn, 0, Qt.AlignTop)
         actions = QHBoxLayout()
-        for b in (self.match_btn, self.propose_btn, self.pron_btn, self.abridge_btn, self.narrate_btn, self.play_btn,
+        for b in (self.match_btn, self.divide_btn, self.propose_btn, self.pron_btn, self.abridge_btn, self.narrate_btn, self.play_btn,
                   self.summary_btn):
             actions.addWidget(b)
         actions.addStretch(1)
@@ -852,6 +857,7 @@ class BookView(QWidget):
             if ch.path in selected:
                 t.selectRow(row)
         self._fill_audio_column(audio, words, sum(p.length for p in parts))
+        self._update_divide(words)
         if not self.chapters:
             self.status.setText("No chapters. Drop an EPUB, or .txt/.md text, on this window to add it."
                                 if not self.book.has_text else "No chapters left. Book settings can extract them again.")
@@ -1127,6 +1133,28 @@ class BookView(QWidget):
                 dlg.tabs.setCurrentIndex(i)
         if dlg.exec() == QDialog.Accepted:
             self.reload()
+
+    def _update_divide(self, words: list[int]):
+        """Offer Divide long chapters when an EPUB's chapter looks like several run together (books extracted
+        before chapters were divided on their own, or whose table of contents stops early): divide.runaway."""
+        from ..divide import runaway
+        b = self.book
+        offer = b and b.epub and not b.divided and b.folder not in self._divide_declined
+        found = runaway([(ch.title, w) for ch, w in zip(self.chapters, words)]) if offer else []
+        long = [(self.chapters[i], words[i]) for i in found]
+        self.divide_btn.setVisible(bool(long))
+        if long:
+            ch, w = max(long, key=lambda x: x[1])
+            more = f" (and {len(long) - 1} more)" if len(long) > 1 else ""
+            self.divide_btn.setToolTip(
+                f"“{ch.title}” has {w:,} words{more}: the EPUB's table of contents probably stops early, so the "
+                "rest of the book ran into it. This finds its chapters from the headings and shows them before "
+                "changing anything (also in Book settings → Files).")
+
+    def _offer_divide(self):
+        if not self.divide_chapters() and self.book:
+            self._divide_declined.add(self.book.folder)        # not asked again until the app restarts
+            self.divide_btn.hide()
 
     def divide_chapters(self) -> bool:
         """Offer to divide a book's far too long chapters, showing the new chapters first."""

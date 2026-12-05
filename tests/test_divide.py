@@ -83,3 +83,14 @@ def test_printed_contents_page(tmp_path):
                                                    for k in range(4)) for f in range(3)]
     chunks = read_chunks(_epub(tmp_path, files, [("Start", "f0.html"), ("All", "f1.html")]), True)
     assert [c.title for c in chunks[-3:]] == ["The 9 tale", "The 10 tale", "The 11 tale"]
+
+
+def test_runaway_chapters_are_the_ones_far_longer_than_the_rest():
+    from abridgeit.divide import runaway
+    tale = [(f"Tale {i}", 1_500) for i in range(50)] + [("Mammal-like reptiles", 149_000), ("Bibliography", 60_000)]
+    assert runaway(tale) == [50]                                    # the bibliography is left whole anyway
+    novel = [("Culture Plate", 36_000), ("Imperium", 51_000), ("Machina Ex Machina", 27_000), ("Ludo", 20_000),
+             ("Payoff", 9_000)]
+    assert runaway(novel) == []                                     # a novel in a few long parts
+    assert runaway([("Notes", 100), ("The whole book", 90_000)]) == [1]    # no contents at all
+    assert runaway([("Long", 30_000)] + [("Short", 2_000)] * 10) == []     # long, but not far too long
