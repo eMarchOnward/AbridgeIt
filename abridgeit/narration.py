@@ -108,7 +108,7 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
     # (a sentence at a time keeps the key it always had, so those narrations stay as they are)
     key = voices.key({**profile, "dictionaries": []}, settings, NARRATION_VERSION,
                      *(("paragraphs", PIECES_VERSION, piece_chars) if paragraphs else ()))
-    lexicon = _lexicon(profile)
+    lexicon = _lexicon(profile, voices.tts_settings(profile, settings).engine)
     from .spoken_forms import load as spoken_forms
     forms = spoken_forms(book)                     # Prepare for TTS: how this book's words are said
     folder = store.chapter_dir(ch) / "narration"
@@ -325,8 +325,12 @@ def _spoken(s, forms: dict | None = None) -> str:
     return speakable(text + "." if s.kind == "heading" and not re.search(r"[.!?:]$", text) else text, forms)
 
 
-def _lexicon(profile: dict) -> tuple[dict[str, str], re.Pattern | None]:
-    """The profile's pronunciation entries (first dictionary wins) and a pattern finding them in text."""
+def _lexicon(profile: dict, engine: str = "") -> tuple[dict[str, str], re.Pattern | None]:
+    """The profile's pronunciation entries (first dictionary wins) and a pattern finding them in text. For a
+    voice that reads respellings (not Kokoro), an entry says how its respelling is now given to the voice
+    (speech.dictionary.said_respelling), so sentences spoken with the older form are spoken again; for one
+    that can't take phonemes (Edge, Gemini), phoneme entries without a marked respelling aren't used, so
+    they're left out (their sentences are spoken again, the voice's own way)."""
     paths = [p for p in profile.get("dictionaries") or [] if p]
     if not paths:
         return {}, None
@@ -337,6 +341,19 @@ def _lexicon(profile: dict) -> tuple[dict[str, str], re.Pattern | None]:
         return {}, None
     if not entries:
         return {}, None
+    if engine and engine not in ("onnx", "torch"):
+        from .speech.dictionary import parse_value, respelling_marked, said_respelling
+        from .speech.engines import engine_info
+        respell = engine_info(engine).pronunciations == "respell"
+        for w, v in list(entries.items()):
+            ps, r = parse_value(v)
+            if respell and ps and not respelling_marked(v):
+                del entries[w]
+                continue
+            if r and said_respelling(r) != r:
+                entries[w] = f"{v} ~ {said_respelling(r)}"
+        if not entries:
+            return {}, None
     alts = "|".join(re.escape(w) for w in sorted(entries, key=len, reverse=True))
     return entries, re.compile(rf"(?<!\w)(?:{alts})(?!\w)", re.IGNORECASE)
 

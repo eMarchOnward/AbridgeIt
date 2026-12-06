@@ -169,6 +169,25 @@ def prepare_chapter(book: Book, ch: Chapter, progress: Progress = _noop,
     return al
 
 
+def found_better(book: Book, ch: Chapter, parts) -> bool:
+    """The chapter was matched to less (or other) audio than the audiobook's chapter list now gives it: e.g. a
+    chapter the audiobook splits in parts ("… Part One", "… Part Two") matched to its first part alone, which
+    also put the chapters after it in the wrong place. Not for chapters abridged since: their cuts would go."""
+    store = book.store
+    al = store.alignment(ch)
+    if not al or not al.span or not al.method.startswith("whisper") or al.located not in ("title", "neighbours")             or store.versions(ch):
+        return False
+    try:
+        md = ch.path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    files = list(book.audio_files)
+    span = locate.by_title(ch.title, [p.text for p in paragraphs(md) if p.kind == "heading"], parts, files)
+    if not span or book.file_ref(files[span[0].file]) != al.files[al.span[0].file]             or book.file_ref(files[span[-1].file]) != al.files[al.span[-1].file]:
+        return False
+    return abs(span[0].start - al.span[0].start) > 30 or span[-1].end > al.span[-1].end + 30
+
+
 def _time_versions(book: Book, ch: Chapter, al: Alignment, progress: Progress, should_stop) -> None:
     """Give versions abridged as text alone (while the chapter was marked "no audio") their audio."""
     if not al.method.startswith("whisper"):

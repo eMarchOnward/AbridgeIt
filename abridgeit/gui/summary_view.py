@@ -23,6 +23,7 @@ from ..textprep import plain
 from . import theme as th
 from .common import WindowMemory, button, icon
 from .find_bar import Findable, FindBar, fold
+from .margin_pill import MarginPill, side_line, span_extent
 from .playback import create_engine
 from .player_view import SAVE_EVERY, SPEED_MAX, SPEED_MIN, _KeyFilter, fmt_time
 from .reader import MANUAL_SCROLL_HOLD, ReaderView
@@ -218,12 +219,16 @@ class SummaryDialog(QDialog):
         self.speak = QCheckBox()
         why = bridge_audio.unavailable()
         self.speak.setEnabled(not why)
-        self.speak.setToolTip(why or "Read the explanations aloud, so the whole summary can be listened to. "
-                              "You can also do this later.")
+        self.speak.setToolTip(why or "Read the summary aloud, quotes included, so the whole of it can be listened "
+                              "to. You can also do this later.")
         self.speak.setChecked(not why and bool(sa.clips(book)))
         self.cost = QLabel()
         self.cost.setWordWrap(True)
         self.cost.setObjectName("DropHint")
+        self.quotes = QLabel()                       # the chapters not matched to the audiobook: their quotes
+        self.quotes.setWordWrap(True)
+        self.quotes.setObjectName("DropHint")
+        self.speak.toggled.connect(lambda *_: self._update())
         # which chapters: the whole book, through a chapter (what's been read), or a hand-picked set
         self.every = sm.reads(book)
         self.saved_stems = [st for st in saved.get("chapters") or [] if st in {c.path.stem for c in self.every}]
@@ -253,6 +258,7 @@ class SummaryDialog(QDialog):
         lay.addLayout(form)
         lay.addWidget(self.reread)
         lay.addWidget(self.speak)
+        lay.addWidget(self.quotes)
         lay.addWidget(self.cost)
         lay.addWidget(buttons)
         self.resize(600, 380)
@@ -331,7 +337,26 @@ class SummaryDialog(QDialog):
                             "Read the chapters again (otherwise their saved notes are used, which costs less)")
         self._update()
 
+    def _unmatched(self) -> int:
+        """How many of the chapters it reads aren't matched to the audiobook (0 without one)."""
+        if not self.book.audio_files:
+            return 0
+        store = self.book.store
+        chapters = self.every if self.fiction() else sm.chosen(self.book, self.stems())
+        return sum(1 for c in chapters if not (store.chapter_dir(c) / "alignment.json").exists()
+                   and not store.no_audio(c))
+
+    def _note_quotes(self):
+        n = self._unmatched() if self.speak.isChecked() else 0
+        self.quotes.setVisible(n > 0)
+        if n:
+            self.quotes.setText(
+                f"The narrator voice reads all of it, quotes too: {n} of these chapters aren't matched to the "
+                "audiobook. To have the quotes play from the audiobook instead (Aa → Quotes from the audiobook), "
+                "match them: right-click a chapter → Match every chapter to the audio.")
+
     def _update(self):
+        self._note_quotes()
         brief = self.what.currentData() == "brief"
         self.form.setRowVisible(self.length, self.fiction() or not (brief and self.redo))
         self.form.setRowVisible(self.chapters, not self.fiction() and not (brief and self.redo))
@@ -351,7 +376,7 @@ class SummaryDialog(QDialog):
         elif self.what.currentData() == "both":
             e["dollars"] += 0.30
         who = voices.describe(voices.profile(self.book, Settings.load(), "narrator"))
-        self.speak.setText(f"Also narrate it with {who} (about {sa.estimate(e['summary'] * .8)[1]} minutes more, "
+        self.speak.setText(f"Also narrate it with {who} (about {sa.estimate(e['summary'])[1]} minutes more, "
                            "no cost)")
         if brief and self.redo:
             self.cost.setText(f"A brief is written from the summary this book has: roughly $0.30 {_price_note(False)}, "
@@ -458,15 +483,40 @@ class SummaryPage(Findable):
         self.setOpenLinks(False)
         self.span: tuple[int, int] | None = None
         self.color, self.font_size, self.line_height = "", 15, 160
+        self.line_color = ""                  # the line beside each quote
+        self.spoken_quote: int | None = None  # the quote being spoken: its line is darker
+        self.pill = MarginPill(self)          # the margin bar beside the sentence being spoken
         self.last_manual_scroll = 0.0
         self.verticalScrollBar().actionTriggered.connect(self._by_hand)
 
     def _by_hand(self, *_):
         self.last_manual_scroll = time.time()
 
-    def mark(self, span, color: str, size: int, line_height: int):
+    def mark(self, span, color: str, size: int, line_height: int, line_color: str = "",
+             spoken_quote: int | None = None, pill: bool = False, glide: bool = True):
+        """The sentence being spoken: underlined in `color` (if any), or beside the margin bar (pill), which
+        steps aside for a quote: that quote's own line darkens instead."""
         self.span, self.color, self.font_size, self.line_height = span, color, size, line_height
+        self.line_color, self.spoken_quote = line_color, spoken_quote
+        self.pill.set_color(line_color or "#888888")
+        self.pill.move_to(span_extent(self, span) if span and pill and spoken_quote is None else None, glide)
         self.viewport().update()
+
+    def _quote_lines(self, painter: QPainter):
+        """The line down the left of each quote (each is a table: see SummaryWindow._excerpt)."""
+        from PySide6.QtGui import QTextTable
+        layout = self.document().documentLayout()
+        dx, dy = -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
+        h = self.viewport().height()
+        k = 0
+        for frame in self.document().rootFrame().childFrames():
+            if not isinstance(frame, QTextTable):
+                continue
+            r = layout.frameBoundingRect(frame)
+            top, bottom = r.top() + dy + 2, r.bottom() + dy - 2
+            if bottom > 0 and top < h:
+                side_line(painter, r.left() + dx + 2, top, bottom, self.line_color, k == self.spoken_quote)
+            k += 1
 
     def wheelEvent(self, e):
         self._by_hand()
@@ -474,6 +524,10 @@ class SummaryPage(Findable):
 
     def paintEvent(self, e):
         super().paintEvent(e)
+        if self.line_color:
+            painter = QPainter(self.viewport())
+            self._quote_lines(painter)
+            painter.end()
         if not self.span or not self.color:
             return
         painter = QPainter(self.viewport())
@@ -588,6 +642,9 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         self.toc.itemClicked.connect(lambda item: self._go(item.data(Qt.UserRole)))
         self.page = SummaryPage()
         self.page.anchorClicked.connect(self._link)
+        self.page.word_lookup.connect(self._lookup_word)
+        self.word_popup = None
+        self._resume_after_popup = False
         self.page.verticalScrollBar().valueChanged.connect(self._scrolled)
         split = self.split = QSplitter()
         split.addWidget(self.toc)
@@ -704,6 +761,8 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         self._render()
         self._margins()
         place = float(book.store._state().get("summary_place") or 0.0)
+        if s:
+            book.store.mark_played()                         # the library's "Recently played" counts summaries
         QTimer.singleShot(80, lambda: self._restore(place))
         self._bar()
         self.show()
@@ -792,7 +851,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         """Use the whole narrated summary if there is one, at the place it was left."""
         book, s = self.book, self.data
         self.at, self._timed = [], {}
-        self.track = sa.track(book, self.items, self.sources)
+        self.track = sa.track(book, self.items, self.sources, self.settings.summary_quotes_from_book)
         self.pbar.setVisible(bool(self.track) or any(self.playable))
         if self.fiction:
             words = sum(len(it.text.split()) for it in self.items)
@@ -850,12 +909,17 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             self.whole_btn.setText("Whole book" if done else "🔒 Whole book")
             self.whole_btn.setToolTip("The recap of the whole book, with the ending" if done else
                                       "Locked until you've finished: set your place to the end of the book")
-        self.narrate_btn.setVisible(not self.track and not busy and not (self.fiction and not self.whole
-                                                                         and not self.through))
-        self.narrate_btn.setText("Finish narration…" if some and not sa.clips(self.book) else "Narrate…")
+        # narrated before quotes were spoken too: with them read by the summary's voice, those are still to do
+        quotes = bool(self.track) and not self.settings.summary_quotes_from_book             and sa.unspoken(self.book, self.items) > 0
+        self.narrate_btn.setVisible((not self.track or quotes) and not busy
+                                    and not (self.fiction and not self.whole and not self.through))
+        self.narrate_btn.setText("Narrate the quotes…" if quotes else
+                                 "Finish narration…" if some and not sa.clips(self.book) else "Narrate…")
         self.narrate_btn.setEnabled(not why)
-        self.narrate_btn.setToolTip(why or f"Read the explanations aloud with {who}, so the whole summary can be "
-                                    "listened to")
+        self.narrate_btn.setToolTip(why or (f"Read the quotes aloud with {who} too: until then they play from the "
+                                            "audiobook" if quotes else
+                                            f"Read the summary aloud with {who}, so the whole of it can be "
+                                            "listened to"))
         self.renarrate.setVisible(bool(self.track))
         self.renarrate.setEnabled(not why and not busy)
         self.unnarrate.setVisible(some)
@@ -932,7 +996,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         out.append("</body></html>")
         self.page.setHtml("".join(out))
         self._find_items()
-        self._mark_item()
+        self._mark_item(glide=False)
 
     def _excerpt(self, out: list, k: int, x: dict, p: str, small: str, size: int, t, here: str):
         on = self._shown == (k, True)
@@ -940,10 +1004,10 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             if self.playable[k] or self.track else ""
         text = "".join(f"<p style='{p}'>{'' if i else here}{_rich(q)}</p>"
                        for i, q in enumerate(x["text"].split("\n\n")))
-        # a table: the only left bar Qt's rich text can draw
+        # a table, for the indent; the line down its left is painted (SummaryPage._quote_lines)
         out.append(
             f"<table width='100%' cellspacing='0' cellpadding='0' style='margin-top:{size * .3:.0f}px;"
-            f" margin-bottom:{size * 1.1:.0f}px;'><tr><td width='4' bgcolor='{t.accent}'></td>"
+            f" margin-bottom:{size * 1.1:.0f}px;'><tr><td width='4'></td>"
             f"<td style='padding-left:{size * 1.2:.0f}px; padding-top:2px;'><a name='x{k}'></a>{text}"
             f"<p style='margin:0; {small}'>{play}{escape(x['title'])} &nbsp;·&nbsp; "
             f"<a href='open:{k}'>Open in book</a></p></td></tr></table>"
@@ -960,6 +1024,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         w = self.page.width()
         side = max(24, (w - self.settings.reader_width) // 2)
         self.page.setViewportMargins(side, 18, max(8, side - 10), 0)
+        QTimer.singleShot(0, lambda: self._mark_item(glide=False))   # re-wrapped: the bar jumps to its place
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -995,6 +1060,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         sb = self.page.verticalScrollBar()
         state = self.book.store._state()
         state["summary_place"] = round(sb.value() / max(1, sb.maximum()), 4)
+        state["last_played"] = round(time.time())        # reading the summary is reading the book
         self.book.store._save_state(state)
 
     def _person(self, query: str) -> int | None:
@@ -1032,13 +1098,57 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             block = block.next()
         self.at = [at.get(n, -1) for n in range(len(self.items))]
 
+    def _from_book(self, n: int) -> bool:
+        """Item n is an excerpt that plays from the audiobook (not spoken by the summary's voice)."""
+        it = self.items[n]
+        if it.excerpt < 0 or not self.sources[it.excerpt][1]:
+            return False
+        if not self.track:
+            return True                                     # Listen: only the audiobook has it
+        return self.track[0][self.track[1][self.track[2].index(n)].file] in set(self.sources[it.excerpt][0])
+
+    def _more_options(self, m):
+        """Aa: where a narrated summary's quotes come from."""
+        if not (self.track and any(self.playable)):
+            return
+        m.addSeparator()
+        a = m.addAction("Quotes from the audiobook", lambda: self._set_quotes(not self.settings.summary_quotes_from_book))
+        a.setCheckable(True)
+        a.setChecked(self.settings.summary_quotes_from_book)
+        a.setToolTip("On: quotes from chapters matched to the audiobook play in its narrator's voice. "
+                     "Off: the summary's voice reads them too")
+        m.setToolTipsVisible(True)
+
+    def _set_quotes(self, on: bool):
+        """Switch the quotes between the audiobook and the summary's voice, carrying on where it was."""
+        self.settings.summary_quotes_from_book = on
+        self.settings.save()
+        if not self.track:
+            return
+        e = self.engine
+        playing = e is not None and (e.active or e.want_play)
+        n = self.item
+        self._save_audio()
+        if 0 <= n < len(self.items) and self.items[n].excerpt >= 0:      # its times differ: start the quote over
+            state = self.book.store._state()
+            state["summary_audio"] = {"id": sa.text_id(self.items[n]), "t": 0.0}
+            self.book.store._save_state(state)
+        if e is not None:
+            e.pause()
+        self._load_track()
+        self._rerender()
+        if playing and self.track:
+            self.engine.play()
+        self._mark_item()
+        self._bar()
+
     def _sentences(self, n: int) -> list[tuple[str, int, float]]:
         """An item's sentences as (text, file of the track or -1 for any, when it starts there)."""
         if n in self._timed:
             return self._timed[n]
         it, out = self.items[n], []
         try:
-            if it.excerpt >= 0 and self.sources[it.excerpt][1]:
+            if it.excerpt >= 0 and self._from_book(n):
                 ch = next(c for c in self.book.chapters() if c.path.stem == it.x["chapter"])
                 al = self.book.store.alignment(ch)
                 mine = self.sources[it.excerpt][0]
@@ -1088,7 +1198,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
                 k = i
         return k
 
-    def _mark_item(self):
+    def _mark_item(self, glide: bool = True):
         """Mark the sentence being spoken, in the reader's chosen way."""
         span = None
         if (self.track or self.playing >= 0) and 0 <= self.item < len(self.at) and self.at[self.item] >= 0:
@@ -1101,11 +1211,13 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             sel.cursor = QTextCursor(self.page.document())
             sel.cursor.setPosition(span[0])
             sel.cursor.setPosition(span[1], QTextCursor.KeepAnchor)
-            sel.format.setBackground(QColor(s.follow_color or t.highlight))
+            sel.format.setBackground(QColor(th.highlight_color(t, s.follow_color)))
             picks.append(sel)
         self.page.setExtraSelections(picks)
-        self.page.mark(span, s.follow_color or t.accent if s.follow_style == "underline" else "",
-                       s.reader_font_size, s.reader_line_height)
+        color = th.mark_color(t, s.follow_color)
+        quote = self.items[self.item].excerpt if span and self.items[self.item].excerpt >= 0 else None
+        self.page.mark(span, color if s.follow_style == "underline" else "", s.reader_font_size,
+                       s.reader_line_height, color, quote, s.follow_style == "margin", glide)
 
     def _follow(self, force: bool = False):
         """Bring the sentence being spoken into view, if the page is to scroll with the audio and hasn't just
@@ -1142,6 +1254,25 @@ class SummaryWindow(ReadingOptions, QMainWindow):
                     self._play_sentence(n, k)
             return True
         return super().eventFilter(obj, e)
+
+    def _lookup_word(self, word: str, at):
+        """Double-clicked word: its definitions and pronunciation, as in the player (playback pauses meanwhile)."""
+        if self.book is None:
+            return
+        from .word_popup import WordPopup
+        if self.word_popup is None:
+            self.word_popup = WordPopup(self)
+            self.word_popup.closed.connect(self._popup_closed)
+        self._resume_after_popup = self.settings.dict_pause and self.engine is not None and self.engine.active
+        if self._resume_after_popup:
+            self.engine.pause()
+        self.word_popup.show_word(self.book, self.settings, word, at, self.page.lookup_context)
+
+    def _popup_closed(self):
+        self.page.clear_selection()
+        if self._resume_after_popup:
+            self._resume_after_popup = False
+            self.engine.play()
 
     # ------------------------------------------------------------ playing
     def _engine(self):
@@ -1292,6 +1423,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         state = self.book.store._state()
         if state.get("summary_audio") != saved:
             state["summary_audio"] = saved
+            state["last_played"] = round(time.time())
             self.book.store._save_state(state)
 
     def _tick(self, pos: float, total: float, file: int, t: float):
@@ -1359,9 +1491,10 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         kept = " Parts already spoken in this voice are kept." if sa.started(self.book) else ""
         if QMessageBox.question(
                 self, "Narrate summary",
-                f"Read {'the recap' if self.fiction else 'the brief' if self.brief else 'the explanations'} aloud with {who}?" + (f" (It's narrated by {was} now.)" if was else "")
+                f"Read {'the recap' if self.fiction else 'the brief' if self.brief else 'the summary'}, quotes included, aloud with {who}?" + (f" (It's narrated by {was} now.)" if was else "")
                 + f"\n\nAbout {speech} minutes of speech and up to {work} minutes of work on this computer. It costs "
-                f"nothing.{kept} Excerpts play from the audiobook.\n\nTo change the voice: Book settings → "
+                f"nothing.{kept} Quotes from chapters matched to the audiobook can play from it instead: "
+                f"Aa → Quotes from the audiobook.\n\nTo change the voice: Book settings → "
                 f"Voices → {'Summary' if self.book.audio_files else 'Narrate / Summary'}.") == QMessageBox.Yes:
             self.narrate_requested.emit(self.book, self.items)
 

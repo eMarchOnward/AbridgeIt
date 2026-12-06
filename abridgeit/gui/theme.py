@@ -85,6 +85,17 @@ def _reading_theme(name: str, p: dict) -> Theme:
 THEMES.update({name: _reading_theme(name, p) for name, p in READING_THEMES.items()})
 
 
+def mark_color(t: Theme, chosen: str = "") -> str:
+    """The colour that marks what's being spoken (margin bar, underline, the lines beside bridges and quotes):
+    the one chosen in Aa → Accent colour, else the theme's accent toned down towards the page."""
+    return chosen or _mix(t.accent, t.reader_bg, 0.35)
+
+
+def highlight_color(t: Theme, chosen: str = "") -> str:
+    """A highlighter's pale wash of that colour."""
+    return _mix(chosen, t.reader_bg, 0.78) if chosen else t.highlight
+
+
 def get(name: str) -> Theme:
     return THEMES.get(name, THEMES[DEFAULT_THEME])
 

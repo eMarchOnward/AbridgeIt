@@ -10,13 +10,14 @@ from __future__ import annotations
 import re
 import time
 
-from PySide6.QtCore import QPoint, QPointF, Qt, QUrl, Signal
+from PySide6.QtCore import QPoint, QPointF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QFont, QImage, QPainter, QPen, QPixmap, QTextBlockFormat, QTextCharFormat,
                            QTextCursor, QTextDocument, QTextFormat, QTextImageFormat)
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QScrollArea, QTextBrowser, QTextEdit, QVBoxLayout
 
 from .find_bar import Findable
-from .theme import Theme
+from .margin_pill import MarginPill, side_line, span_extent
+from .theme import Theme, highlight_color, mark_color
 
 Block = tuple[str, list[tuple[int | None, str]]]
 UNDERLINE_GAP = 0.33         # how far into the space between lines the underline sits
@@ -54,7 +55,6 @@ def emphasis(texts: list[str]) -> list[list[tuple[str, bool]]]:
 
 class ReaderView(Findable):
     sentence_clicked = Signal(int)        # Alt+click: jump there
-    word_lookup = Signal(str, object)     # double-click: the word, and where (global QPoint) to show it
 
     def __init__(self):
         super().__init__()
@@ -76,6 +76,9 @@ class ReaderView(Findable):
         self.auto_scroll = True       # off: the page only moves when the reader scrolls or jumps
         self.bridge_style = "italic"  # or "accented": sans-serif, softer ink, an accent line down the left
         self._accented: list[int] = []              # block numbers of accented bridges, for their line
+        self._bridge_of: dict[int, int] = {}         # an accented bridge's sentence id: its block number
+        self._speaking_bridge: int | None = None     # the accented bridge being spoken: its line is darker
+        self.pill = MarginPill(self)                 # the margin bar beside the sentence being spoken
         self.summary_font = ""        # bridges' font: "" = sans-serif when accented, else the main font
         self.image_source = lambda src: None     # a picture's bytes, by its path in the EPUB
         self._images: dict[str, QImage] = {}
@@ -92,6 +95,7 @@ class ReaderView(Findable):
         self.bridge_style, self.summary_font = bridge_style, summary_font
         self.line_height, self.column = line_height, column
         self.follow_style, self.follow_color = follow_style, follow_color
+        self.pill.set_color(mark_color(theme, follow_color))
         self.auto_scroll = auto_scroll
         sb = self.verticalScrollBar()
         if not self.blocks or not sb.value():
@@ -159,6 +163,7 @@ class ReaderView(Findable):
         doc.rootFrame().setFrameFormat(root)
         self.spans = {}
         self._accented = []
+        self._bridge_of = {}
         cur = QTextCursor(doc)
 
         base = QTextCharFormat()
@@ -250,14 +255,16 @@ class ReaderView(Findable):
                     cur.insertText(text, slanted if it else fmt)
                 if sid is not None:
                     self.spans[sid] = (start, cur.position())
+                    if kind == "bridge" and self.bridge_style == "accented":
+                        self._bridge_of[sid] = cur.block().blockNumber()
         # Building the text leaves the widget's own cursor at the very end, and Qt keeps that cursor
         # in view, which scrolled every chapter to its last page. Park it at the start.
         start = QTextCursor(doc)
         start.movePosition(QTextCursor.Start)
         self.setTextCursor(start)
-        self._apply_highlight(scroll_to=False)
         self._update_margins()
         self.verticalScrollBar().setValue(scroll)
+        self._apply_highlight(scroll_to=False, glide=False)
         self._auto_scrolling = False
 
     # ------------------------------------------------------------ pictures
@@ -306,6 +313,7 @@ class ReaderView(Findable):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._update_margins()
+        QTimer.singleShot(0, lambda: self._place_pill(glide=False))    # re-wrapped: the bar jumps to its place
 
     def _update_margins(self):
         """Centre a column of at most `column` pixels by giving the document wide side margins."""
@@ -324,21 +332,32 @@ class ReaderView(Findable):
         self.current = sid
         self._apply_highlight(scroll_to=True)
 
-    def _apply_highlight(self, scroll_to: bool):
+    def _apply_highlight(self, scroll_to: bool, glide: bool = True):
         sel = []
         span = self.spans.get(self.current) if self.current is not None else None
+        bridge = self._bridge_of.get(self.current) if span else None
+        if bridge != self._speaking_bridge:
+            self._speaking_bridge = bridge
+            self.viewport().update()
+        self._place_pill(glide)
         if span and self.theme and self.follow_style == "highlight":
             s = QTextEdit.ExtraSelection()
             s.cursor = QTextCursor(self.document())
             s.cursor.setPosition(span[0])
             s.cursor.setPosition(span[1], QTextCursor.KeepAnchor)
-            s.format.setBackground(QColor(self.follow_color or self.theme.highlight))
+            s.format.setBackground(QColor(highlight_color(self.theme, self.follow_color)))
             s.format.setProperty(QTextFormat.FullWidthSelection, False)
             sel.append(s)
         self.setExtraSelections(sel)
         self.viewport().update()                  # the underline is painted in paintEvent
         if span and scroll_to and self.auto_scroll and not self.finding and time.time() - self.last_manual_scroll > MANUAL_SCROLL_HOLD:
             self._scroll_into_view(span)
+
+    def _place_pill(self, glide: bool = True):
+        """The margin bar beside the sentence being spoken; an accented bridge has its own line instead."""
+        span = self.spans.get(self.current) if self.current is not None else None
+        show = span and self.theme and self.follow_style == "margin" and self._speaking_bridge is None
+        self.pill.move_to(span_extent(self, span) if show else None, glide)
 
     def _scroll_into_view(self, span: tuple[int, int]):
         c = QTextCursor(self.document())
@@ -377,34 +396,6 @@ class ReaderView(Findable):
                 self.sentence_clicked.emit(sid)
                 return
 
-    def mouseDoubleClickEvent(self, e):
-        """Double-click a word to look it up (the whole word: "don't", "well-known", "cats’")."""
-        if e.button() != Qt.LeftButton or e.modifiers() & (Qt.ControlModifier | Qt.AltModifier):
-            return super().mouseDoubleClickEvent(e)
-        c = self.cursorForPosition(e.position().toPoint())
-        text, at = c.block().text(), c.positionInBlock()
-        is_word = lambda ch: ch.isalnum() or ch in "'’-"
-        a = at
-        while a > 0 and is_word(text[a - 1]):
-            a -= 1
-        b = at
-        while b < len(text) and is_word(text[b]):
-            b += 1
-        word = text[a:b].strip("'’-")
-        if not any(ch.isalpha() for ch in word):
-            return
-        sel = QTextCursor(c.block())
-        sel.setPosition(c.block().position() + a)
-        sel.setPosition(c.block().position() + b, QTextCursor.KeepAnchor)
-        self.setTextCursor(sel)                      # show which word was looked up
-        rect = self.cursorRect(sel)
-        self.word_lookup.emit(word, self.viewport().mapToGlobal(rect.bottomLeft()))
-
-    def clear_selection(self):
-        c = self.textCursor()
-        c.clearSelection()
-        self.setTextCursor(c)
-
     # ------------------------------------------------------------ underline
     def paintEvent(self, e):
         super().paintEvent(e)
@@ -416,7 +407,7 @@ class ReaderView(Findable):
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.Antialiasing)
         thickness = max(1.5, self.font_size / 9)
-        pen = QPen(QColor(self.follow_color or self.theme.accent), thickness)
+        pen = QPen(QColor(mark_color(self.theme, self.follow_color)), thickness)
         pen.setCapStyle(Qt.FlatCap)
         painter.setPen(pen)
         for x1, x2, y in self._underline_runs(span):
@@ -424,15 +415,11 @@ class ReaderView(Findable):
         painter.end()
 
     def _paint_accent_lines(self):
-        """The thin line down the left of each accented bridge, in the theme's accent, kept faint."""
+        """The thin line down the left of each accented bridge, in the marking colour, kept faint; a little darker
+        while that bridge is spoken."""
         doc, layout_ = self.document(), self.document().documentLayout()
         dx, dy = -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
-        color = QColor(self.theme.accent)
-        color.setAlphaF(0.55)
         painter = QPainter(self.viewport())
-        pen = QPen(color, 3)
-        pen.setCapStyle(Qt.FlatCap)
-        painter.setPen(pen)
         h = self.viewport().height()
         for n in self._accented:
             block = doc.findBlockByNumber(n)
@@ -448,7 +435,8 @@ class ReaderView(Findable):
             if bottom < 0 or top > h:
                 continue
             x = layout_.blockBoundingRect(block).left() + dx + 1.5
-            painter.drawLine(QPointF(x, top + 1), QPointF(x, bottom))
+            side_line(painter, x, top + 1, bottom, mark_color(self.theme, self.follow_color),
+                      n == self._speaking_bridge)
         painter.end()
 
     def _underline_runs(self, span: tuple[int, int]) -> list[tuple[float, float, float]]:

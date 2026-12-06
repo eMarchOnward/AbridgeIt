@@ -31,8 +31,8 @@ class Settings:
     reader_font_size: int = 15      # points
     reader_line_height: int = 160   # percent of the font's line spacing
     reader_width: int = 760         # max text column width, pixels
-    follow_style: str = "underline" # how the spoken sentence is marked: "underline", "highlight" or "none"
-    follow_color: str = ""          # its colour (#rrggbb); "" = the theme's
+    follow_style: str = "margin"    # how the spoken sentence is marked: "margin", "underline", "highlight", "none"
+    follow_color: str = ""          # the accent colour (#rrggbb) marking it; "" = the theme's accent, softened
     bridge_style: str = "italic"    # bridge text in the reader and exported EPUBs: "italic" or "accented"
     summary_font: str = ""          # bridge text's font; "" = automatic (sans-serif when accented, else the main font)
     auto_scroll: bool = True        # keep the spoken sentence in view as the audio plays
@@ -78,6 +78,7 @@ class Settings:
     hotkey_modifier: str = "ctrl"   # "ctrl", "alt" or "ctrl+alt" for those global keys
     media_keys: bool = False        # while pinned, also the keyboard's Play/Pause, Previous, Next keys
     dict_pause: bool = True         # pause playback while a word's definition is open
+    summary_quotes_from_book: bool = True   # a narrated summary's quotes play from the audiobook (if matched)
     library_show_archived: bool = False   # list archived books too
     library_sort: str = "played"    # library order: "played", "added", "title" or "author"
     export_dir: str = ""            # last folder an abridged EPUB was exported to
@@ -93,7 +94,6 @@ class Settings:
     voices_geometry: str = ""       # the Named voices window's
     dictionaries_geometry: str = "" # the Dictionaries window's
     queue_geometry: str = ""        # the Queue & Log window's
-    dictionaries_folder: str = "" # pronunciation dictionaries (.txt) live here ("" = none chosen)
     try_text: str = "How shall we know the past, and how date it?"   # Named voices → Try it
     sample_format: str = "wav"      # Named voices → Save sample
     samples_folder: str = ""        # where samples were last saved
@@ -117,6 +117,9 @@ class Settings:
             s.library_show_archived = bool(data["library_show_read"])
         if s.theme == "dark":       # the first scaffolding's only theme; Sand is the default now
             s.theme = "Sand"
+        from . import dict_paths as dp                  # dictionaries are saved by name: full paths in memory
+        s.tts_dictionaries = dp.full(s.tts_dictionaries, s.root_folder)
+        s.narrator_voice = dp.profile(s.narrator_voice, dp.full, s.root_folder) or {}
         return s
 
     def audiobook_base(self, fallback: Path) -> Path:
@@ -149,7 +152,11 @@ class Settings:
     def save(self) -> None:
         path = settings_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+        from . import dict_paths as dp
+        data = asdict(self)
+        data["tts_dictionaries"] = dp.stored(self.tts_dictionaries, self.root_folder)
+        data["narrator_voice"] = dp.profile(self.narrator_voice, dp.stored, self.root_folder) or {}
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     @property
     def root(self) -> Path | None:

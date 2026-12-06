@@ -13,19 +13,49 @@ from abridgeit.settings import Settings
 app = QApplication.instance() or QApplication([])
 
 
-def test_the_dictionaries_folder(tmp_path):
+def test_the_dictionaries_folder_is_the_librarys_own(tmp_path):
     s = Settings()
-    assert df.folder(s) == "" and df.files(s) == []
-    mine = tmp_path / "mine"
-    mine.mkdir()
+    assert df.folder(s) == "" and df.files(s) == []               # no library: none
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    s.root_folder = str(lib)
+    mine = lib / "_dictionaries"
+    assert df.folder(s) == str(mine) and mine.is_dir()            # made when it's first needed
     (mine / "b.txt").write_text("", encoding="utf-8")
     (mine / "A.txt").write_text("", encoding="utf-8")
     (mine / "notes.md").write_text("", encoding="utf-8")
-    s.dictionaries_folder = str(mine)
-    assert df.folder(s) == str(mine)
     assert [p.rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for p in df.files(s)] == ["A.txt", "b.txt"]
-    s.dictionaries_folder = str(tmp_path / "gone")
-    assert df.folder(s) == ""                                     # the chosen folder is gone: none
+    from abridgeit.library import scan_library
+    assert scan_library(lib) == []                                # not a book
+
+
+def test_dictionaries_are_saved_by_name_and_move_with_the_library(tmp_path, monkeypatch):
+    from abridgeit import settings as settings_module
+    from abridgeit.library import Book
+    monkeypatch.setattr(settings_module, "settings_path", lambda: tmp_path / "settings.json")
+    lib = tmp_path / "lib"
+    (lib / "_dictionaries").mkdir(parents=True)
+    inside, outside = str(lib / "_dictionaries" / "India.txt"), str(tmp_path / "elsewhere.txt")
+    s = Settings(root_folder=str(lib))
+    df.set_app_list(s, "narrator", [inside, outside])
+    df.set_app_list(s, "bridge", [inside])
+    s.save()
+    saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+    assert saved["narrator_voice"]["dictionaries"] == ["India.txt", outside] and saved["tts_dictionaries"] == ["India.txt"]
+    assert df.app_lists(Settings.load()) == {"bridge": [inside], "narrator": [inside, outside]}
+
+    folder = lib / "A Book"
+    folder.mkdir()
+    book = Book(folder)
+    book.dictionaries, book.voices = [inside], {"narrator": {"voice": "af_heart", "dictionaries": [outside, inside]}}
+    book.save_meta()
+    meta = json.loads((folder / "book.json").read_text(encoding="utf-8"))
+    assert meta["dictionaries"] == ["India.txt"] and meta["voices"]["narrator"]["dictionaries"] == [outside, "India.txt"]
+    moved = tmp_path / "moved"
+    lib.rename(moved)                                             # the library moves: its dictionaries go with it
+    again = Book.load(moved / "A Book")
+    assert again.dictionaries == [str(moved / "_dictionaries" / "India.txt")]
+    assert again.voices["narrator"]["dictionaries"] == [outside, str(moved / "_dictionaries" / "India.txt")]
 
 
 def test_each_app_voice_has_its_own_list():

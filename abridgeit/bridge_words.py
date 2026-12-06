@@ -41,6 +41,7 @@ class Word:
     ipa: str = ""                  # the AI's fix ("" = it's said right already)
     respelling: str = ""           # the same as a sounds-like spelling, for voices that can't take IPA
     note: str = ""                 # what the AI says about it
+    marked: bool = False           # Edge and Gemini use the respelling (else they say the word their own way)
 
 
 def role(source: str) -> str:
@@ -137,6 +138,24 @@ def _sentence(text: str, at: int, most: int = 30) -> str:
         lo = max(0, min(w - most // 2, len(words) - most))
         words = (["…"] if lo else []) + words[lo:lo + most] + (["…"] if lo + most < len(words) else [])
     return " ".join(words)
+
+
+def examples(texts: list[str], words: list[str]) -> dict[str, tuple[int, str]]:
+    """Where the words (a dictionary's) are said in these texts: {word lowercase: (times, a sentence it's in)}.
+    Whole words, ignoring case and possessives, as a dictionary matches them; words not said aren't listed."""
+    want = {w.lower().replace("’", "'") for w in words if w.strip()}
+    if not want:
+        return {}
+    pattern = re.compile(r"(?<![\w'])(" + "|".join(re.escape(w) for w in sorted(want, key=len, reverse=True))
+                         + r")(?![\w])", re.IGNORECASE)
+    out: dict[str, tuple[int, str]] = {}
+    for text in texts:
+        flat = text.replace("’", "'")
+        for m in pattern.finditer(flat):
+            lc = m.group(1).lower()
+            n, sentence = out.get(lc, (0, ""))
+            out[lc] = (n + 1, sentence or _sentence(text, m.start()))
+    return out
 
 
 def candidates(texts: list[str], known: Callable[[str], bool], listed: set[str]) -> list[Word]:

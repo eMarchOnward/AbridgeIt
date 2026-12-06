@@ -322,6 +322,17 @@ class LibraryView(QWidget):
             self.cards.append(card)
         self._apply()
 
+    def touched(self, book: Book):
+        """The book was just read or played: its card takes its new place when sorted by Recently played."""
+        for card in self.cards:
+            if card.book.folder == book.folder:
+                try:
+                    card.played = book.store.last_played()
+                except OSError:
+                    return
+                self._apply()
+                return
+
     def _apply(self, *_):
         """Show the cards matching the search, in the chosen order."""
         if not self.cards:

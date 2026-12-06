@@ -242,3 +242,26 @@ def test_pages_named_xml_are_read_and_comments_left_out(tmp_path):
     chunks = read_chunks(path)
     assert [c.title for c in chunks] == ["One", "Two"]
     assert not any("old.jpg" in c.text for c in chunks)
+
+
+def test_an_older_copy_of_a_book_doesnt_put_back_what_another_saved(tmp_path):
+    """The book page, the summary and the player each hold a copy: one saving mustn't undo another's settings."""
+    from abridgeit import voices
+    from abridgeit.library import Book
+    from abridgeit.settings import Settings
+    folder = tmp_path / "book"
+    folder.mkdir()
+    Book(folder, title="T", author="A").save_meta()
+    page, summary = Book.load(folder), Book.load(folder)
+    page.voices = {"narrator": {"conversion": "chirp - iapetus"}}
+    page.dictionaries = ["d.txt"]
+    page.save_meta()                                       # Book settings → Save, on the page's copy
+    assert voices.profile(summary, Settings(), "narrator")["conversion"] == "chirp - iapetus"   # seen at once
+    summary2 = Book.load(folder)
+    page.voices = {}
+    page.save_meta()
+    summary2.genre = "fiction"                             # an older copy saves something else
+    summary2.save_meta()
+    again = Book.load(folder)
+    assert again.voices == {} and again.genre == "fiction"
+    assert again.dictionaries == [str(tmp_path / "_dictionaries" / "d.txt")]     # a bare name: the library's own

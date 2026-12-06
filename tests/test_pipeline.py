@@ -33,6 +33,26 @@ def test_locate_by_title_includes_part_heading():
     assert by_title("Contents", [], parts, [f]) is None
 
 
+def test_locate_by_title_takes_every_part_of_a_split_chapter():
+    """The Golden Road's M4B splits long chapters: "4. The Sea of Jewels… Part One", "… Part Two". Only Part One
+    was taken, so the chapter's end was missing and the next chapters were looked for in the wrong place."""
+    f = Path("book.m4b")
+    parts = [AudioPart(f, "3. The Great King", 0, 100),
+             AudioPart(f, "4. The Sea of Jewels: Exploring the Great Library of Nalanda Part One", 100, 200),
+             AudioPart(f, "4. The Sea of Jewels: Exploring the Great Library of Nalanda Part Two", 200, 260),
+             AudioPart(f, "5. The Fifth Concubine", 260, 400),
+             AudioPart(f, "9. The Treasury of the Books of Wisdom Part One", 400, 450),
+             AudioPart(f, "9. The Treasury of the Books of Wisdom (Part 2)", 450, 500),
+             AudioPart(f, "10. Fruits of the Science of Numbers Part I", 500, 600),
+             AudioPart(f, "10. Fruits of the Science of Numbers Part II", 600, 700)]
+    span = lambda t: [(s.start, s.end) for s in by_title(t, [], parts, [f])]
+    assert span("4 The Sea of Jewels Exploring the Great Library of Nalanda") == [(100, 260)]
+    assert span("9 The Treasury of the Books of Wisdom") == [(400, 500)]
+    assert span("10 Fruits of the Science of Numbers") == [(500, 700)]
+    assert span("5 The Fifth Concubine") == [(260, 400)]
+    assert by_title("Part One", [], [AudioPart(f, "Part One", 0, 9), AudioPart(f, "Part Two", 9, 20)], [f])         is not None                                         # a part named just that is still found
+
+
 def test_locate_by_words():
     book = "the quick brown fox jumps over the lazy dog and then it runs far away into the woods".split()
     heard = [Word(w, 0, 100 + i, 100.5 + i) for i, w in
@@ -413,3 +433,29 @@ def test_kept_runs_split_around_moved_passages():
     assert _split_moved(0, 9, set()) == [(0, 9)]
     assert _split_moved(0, 9, {4, 5, 6}) == [(0, 3), (4, 6), (7, 9)]
     assert _split_moved(4, 6, {4, 5, 6}) == [(4, 6)]
+
+
+def test_a_chapter_matched_to_part_of_its_audio_is_offered_again(tmp_path):
+    from types import SimpleNamespace as NS
+    from abridgeit.pipeline import found_better
+    from abridgeit.store import Alignment, Segment
+    f = tmp_path / "book.m4b"
+    parts = [AudioPart(f, "4. The Sea of Jewels Part One", 100, 200), AudioPart(f, "4. The Sea of Jewels Part Two", 200, 260),
+             AudioPart(f, "5. The Fifth Concubine", 260, 400)]
+    md = tmp_path / "ch.md"
+    md.write_text("# 4 The Sea of Jewels\n\nText.\n", encoding="utf-8")
+    saved = {}
+    store = NS(alignment=lambda ch: saved.get("al"), versions=lambda ch: saved.get("versions", []))
+    book = NS(store=store, audio_files=[f], file_ref=str)
+    ch = NS(title="4 The Sea of Jewels", path=md)
+    al = lambda a, b, how="title": Alignment([str(f)], [Segment(0, a, b)], [], "whisper-tiny.en", 0, how)
+    saved["al"] = al(100, 200)                                # Part One alone
+    assert found_better(book, ch, parts)
+    saved["al"] = al(100, 262)                                # all of it (a little past: a box read at the end)
+    assert not found_better(book, ch, parts)
+    saved["al"] = al(40, 260, "neighbours")                   # found in the wrong place
+    assert found_better(book, ch, parts)
+    saved["versions"] = [40]                                  # abridged since: left alone
+    assert not found_better(book, ch, parts)
+    saved["versions"], saved["al"] = [], al(100, 200, "words")   # found some other way: the title wasn't used
+    assert not found_better(book, ch, parts)

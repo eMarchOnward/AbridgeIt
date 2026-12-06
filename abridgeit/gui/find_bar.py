@@ -5,7 +5,7 @@ import time
 import unicodedata
 from typing import Callable
 
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QTextBrowser, QTextEdit, QWidget
 
@@ -46,7 +46,8 @@ def places(text: str, query: str) -> list[int]:
 
 
 class Findable(QTextBrowser):
-    """A page whose find marks live beside its own highlighting."""
+    """A page whose find marks live beside its own highlighting, and whose words are looked up on a double-click."""
+    word_lookup = Signal(str, object)     # double-click: the word, and where (global QPoint) to show it
 
     def __init__(self):
         super().__init__()
@@ -54,6 +55,7 @@ class Findable(QTextBrowser):
         self._found: list = []
         self.finding = False          # the find bar is open: the page doesn't follow the audio
         self._hand: tuple[float, int] | None = None    # Ctrl+drag: (mouse y, scroll value) where it began
+        self.lookup_context: tuple[str, int, int] | None = None   # the last looked-up word's paragraph, start, end
         self.viewport().setCursor(Qt.ArrowCursor)
         QApplication.instance().installEventFilter(self)     # Ctrl and Alt change the pointer as they're pressed
 
@@ -119,10 +121,37 @@ class Findable(QTextBrowser):
         super().mouseReleaseEvent(e)
 
     def mouseDoubleClickEvent(self, e):
+        """Double-click a word to look it up (the whole word: "don't", "well-known", "cats’")."""
         if e.modifiers() & Qt.ControlModifier:
             self.mousePressEvent(e)       # a quick second Ctrl+press is another grab, not a word to look up
             return
-        super().mouseDoubleClickEvent(e)
+        if e.button() != Qt.LeftButton or e.modifiers() & Qt.AltModifier:
+            return super().mouseDoubleClickEvent(e)
+        c = self.cursorForPosition(e.position().toPoint())
+        text, at = c.block().text(), c.positionInBlock()
+        is_word = lambda ch: ch.isalnum() or ch in "'’-"
+        a = at
+        while a > 0 and is_word(text[a - 1]):
+            a -= 1
+        b = at
+        while b < len(text) and is_word(text[b]):
+            b += 1
+        word = text[a:b].strip("'’-")
+        if not any(ch.isalpha() for ch in word):
+            return
+        sel = QTextCursor(c.block())
+        sel.setPosition(c.block().position() + a)
+        sel.setPosition(c.block().position() + b, QTextCursor.KeepAnchor)
+        self.setTextCursor(sel)                      # show which word was looked up
+        rect = self.cursorRect(sel)
+        self.lookup_context = (text, a, b)           # the paragraph round it, for a key term of several words
+        self.word_lookup.emit(word, self.viewport().mapToGlobal(rect.bottomLeft()))
+
+    def clear_selection(self):
+        c = self.textCursor()
+        c.clearSelection()
+        self.setTextCursor(c)
+
 
     def setExtraSelections(self, selections):
         self._own = list(selections)

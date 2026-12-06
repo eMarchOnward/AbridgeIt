@@ -156,6 +156,7 @@ class VoiceEditor(QWidget):
         dict_btns.addStretch(1)
         # where this voice is kept, for changes the Dictionaries window makes: "app" or a book's folder
         self.where = lambda: "app"
+        self.book = None                 # the book whose voice this is (its settings), for reviewing dictionaries
         from .dictionaries_window import signals as dict_signals
         dict_signals.lists_changed.connect(self._lists_changed)
         dict_row = QHBoxLayout()
@@ -305,10 +306,20 @@ class VoiceEditor(QWidget):
     def _choose_dicts(self):
         from .. import dictionary_files
         from .dictpicker import DictionaryPickerDialog
-        dialog = DictionaryPickerDialog(self, dictionary_files.files(self.settings), self._dict_list())
+        dialog = DictionaryPickerDialog(self, dictionary_files.files(self.settings), self._dict_list(),
+                                        review=lambda path, chosen: self._review(dialog, path, chosen))
         dialog.setWindowTitle("Pronunciation dictionaries")
         if dialog.exec():
             self._set_dict_list(dialog.chosen())
+
+    def _review(self, parent, path: str, chosen: list[str]):
+        """A dictionary's words in the Pronunciations window, played by this voice as it's set here (with the
+        dictionaries ticked) or any named voice, to edit or take out."""
+        from .pronunciation_dialog import PronunciationDialog
+        dlg = PronunciationDialog(self.book, self.settings, parent, dictionary=path, role=self.role,
+                                  profile={**self.profile(), "dictionaries": list(chosen)},
+                                  custom=self.where() != "app")
+        dlg.exec()
 
     def _open_dictionaries(self, path: str = ""):
         from .dictionaries_window import open_window

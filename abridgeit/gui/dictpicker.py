@@ -18,8 +18,11 @@ class DictionaryPickerDialog(QDialog):
     Ticked dictionaries are kept above the others, numbered in their order of priority.
     """
 
-    def __init__(self, parent, files: list[str], chosen: list[str], intro: str = ""):
+    def __init__(self, parent, files: list[str], chosen: list[str], intro: str = "", review=None):
+        """review(path, chosen): listen to and edit a dictionary (Review…), with the ticked ones as the voice's
+        dictionaries meanwhile."""
         super().__init__(parent)
+        self._review = review
         self.setWindowTitle("Dictionaries")
         self.resize(480, 420)
         vbox = QVBoxLayout(self)
@@ -60,6 +63,12 @@ class DictionaryPickerDialog(QDialog):
         none_btn.clicked.connect(self._untick_all)
         for b in (self.up_btn, self.down_btn):
             buttons.addWidget(b)
+        self.review_btn = QPushButton("&Review…")
+        self.review_btn.setToolTip("Hear the selected dictionary's words, with any voice, and edit them")
+        self.review_btn.clicked.connect(lambda: self._review_path(self.list.currentItem().data(PATH)))
+        self.review_btn.setVisible(review is not None)
+        buttons.addSpacing(12)
+        buttons.addWidget(self.review_btn)
         buttons.addStretch()
         buttons.addWidget(none_btn)
         row.addLayout(buttons)
@@ -135,7 +144,13 @@ class DictionaryPickerDialog(QDialog):
         self.list.blockSignals(False)
         self._renumber()
 
+    def _review_path(self, path: str):
+        if path and os.path.isfile(path):
+            self._review(path, self.chosen())
+
     def _update_buttons(self, *_):
         row = self.list.currentRow()
+        item = self.list.currentItem()
+        self.review_btn.setEnabled(item is not None and os.path.isfile(item.data(PATH)))
         self.up_btn.setEnabled(row > 0)
         self.down_btn.setEnabled(0 <= row < self.list.count() - 1)

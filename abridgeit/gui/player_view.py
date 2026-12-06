@@ -755,7 +755,7 @@ class PlayerView(ReadingOptions, QWidget):
         self._resume_after_popup = self.settings.dict_pause and self.engine.active
         if self._resume_after_popup:
             self.engine.pause()
-        self.word_popup.show_word(self.book, self.settings, word, at)
+        self.word_popup.show_word(self.book, self.settings, word, at, self.reader.lookup_context)
 
     def _popup_closed(self):
         self.reader.clear_selection()

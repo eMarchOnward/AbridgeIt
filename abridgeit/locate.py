@@ -2,7 +2,8 @@
 
 1. By title: the audiobook's own parts (M4B chapters, or one file per chapter) are matched to
    EPUB chapter titles. A short part just before the match whose title is a heading inside the
-   chapter ("Part 1: Why Is AI Alluring?") is included too.
+   chapter ("Part 1: Why Is AI Alluring?") is included too, and so are the rest of a chapter the audiobook
+   splits in parts ("4. The Sea of Jewels Part One", "… Part Two").
 2. By words (fallback): the whole book is transcribed once, and the chapter's opening and
    closing words are found in that transcript.
 3. By votes (if that fails): every 10-letter sequence the chapter shares with the transcript votes
@@ -28,6 +29,15 @@ def _key(title: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+_SPLIT = re.compile(r"[\s,:;\-–—(\[]+(?:part|pt\.?)\s*(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|"
+                    r"[ivx]{1,4})[)\]]?\s*$", re.I)
+
+
+def _whole(title: str) -> str:
+    """An audio part's title without "Part One", "(Part 2)"… at the end: the chapter it's a piece of."""
+    return _SPLIT.sub("", title).strip() or title
+
+
 def _similar(a: str, b: str) -> float:
     a, b = _key(a), _key(b)
     if not a or not b:
@@ -41,16 +51,25 @@ def by_title(title: str, headings: list[str], parts: list[AudioPart], files: lis
     """Segments for the audio part(s) matching a chapter title, or None."""
     if len(parts) < 2:
         return None
-    scores = [_similar(title, p.title) for p in parts]
+    scores = [_similar(title, _whole(p.title)) for p in parts]
     best = max(range(len(parts)), key=scores.__getitem__)
     if scores[best] < 0.85:
         return None
+    # a chapter the audiobook splits in parts: all of them, from the first
+    base = _key(_whole(parts[best].title))
+    piece = lambda p: _whole(p.title) != p.title and _key(_whole(p.title)) == base
+    last = best
+    if piece(parts[best]):
+        while best > 0 and piece(parts[best - 1]):
+            best -= 1
+        while last + 1 < len(parts) and piece(parts[last + 1]):
+            last += 1
     first = best
     while first > 0 and parts[first - 1].length < 60 and \
             any(_similar(parts[first - 1].title, h) >= 0.85 for h in headings):
         first -= 1
     segs: list[Segment] = []
-    for p in parts[first:best + 1]:
+    for p in parts[first:last + 1]:
         f = files.index(p.path)
         if segs and segs[-1].file == f and abs(segs[-1].end - p.start) < 0.5:
             segs[-1].end = p.end

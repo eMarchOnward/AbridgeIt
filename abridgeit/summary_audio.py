@@ -1,10 +1,11 @@
-"""The summary read aloud: everything that isn't the audiobook itself, in the book's narrator voice.
+"""The summary read aloud in the book's narrator voice.
 
     summary/speech/<hash>.flac    one clip for each heading or paragraph
     summary/speech/<hash>.json    when each of its sentences starts, if the voice said (Edge's word timings)
     summary/speech.json           which clip speaks which text
 
-Excerpts with audio play from the audiobook; those without are spoken like the rest. A clip's name
+Everything is spoken, excerpts too. An excerpt whose chapter is matched to the audiobook can play from the
+audiobook instead (the summary window's ⋯ menu: Quotes from the audiobook). A clip's name
 carries its text and voice, so only what changed is spoken again, and a clip never plays for text it
 wasn't made from.
 """
@@ -25,6 +26,7 @@ from .library import Book
 from .store import Segment, _read, _write
 
 VERSION = 1                                  # raise when clips should be made anew
+SNAP = (0.6, 0.25)    # a heard sentence start moves to a pause ending this far before or after it
 GAPS = {"heading": (0.9, 0.5), "para": (0.15, 0.5)}       # seconds of silence before and after
 WPM, SPEAK_RATE = 144, 0.8                   # spoken words a minute; minutes of work per minute of speech
 
@@ -88,10 +90,12 @@ def clips(book: Book) -> dict[str, dict]:
     return _manifest(book).get("clips", {})
 
 
-def track(book: Book, its: list[Item], sources: list[tuple[list[Path], list[Segment]]]
+def track(book: Book, its: list[Item], sources: list[tuple[list[Path], list[Segment]]], from_book: bool = True
           ) -> tuple[list[Path], list[Segment], list[int]] | None:
     """The whole summary as (files, segments, the item each segment belongs to), or None if it isn't
-    narrated in full. sources is each excerpt's audio from the audiobook."""
+    narrated in full. sources is each excerpt's audio from the audiobook. from_book: excerpts that have it
+    play from the audiobook; otherwise they're spoken like the rest (the audiobook still fills in for an
+    excerpt spoken before excerpts were)."""
     made, d = clips(book), folder(book)
     if not made:
         return None
@@ -108,23 +112,31 @@ def track(book: Book, its: list[Item], sources: list[tuple[list[Path], list[Segm
         return number[path]
 
     for n, it in enumerate(its):
-        if it.excerpt >= 0 and sources[it.excerpt][1]:
+        c = made.get(text_id(it))
+        spoken = c is not None and c["file"] in there
+        if it.excerpt >= 0 and sources[it.excerpt][1] and (from_book or not spoken):
             its_files, its_segments = sources[it.excerpt]
             for s in its_segments:
                 if s.length > 0:
                     segments.append(Segment(add(its_files[s.file]), s.start, s.end))
                     owner.append(n)
             continue
-        c = made.get(text_id(it))
-        if c is None or c["file"] not in there:
+        if not spoken:
             return None
         segments.append(Segment(add(d / c["file"]), 0.0, c["seconds"]))
         owner.append(n)
     return files, segments, owner
 
 
+def unspoken(book: Book, its: list[Item]) -> int:
+    """How many of the excerpts the voice hasn't spoken yet (made before excerpts were spoken)."""
+    made, there = clips(book), {f.name for f in folder(book).glob("*.flac")} if folder(book).is_dir() else set()
+    return sum(1 for it in its if it.excerpt >= 0
+               and not ((c := made.get(text_id(it))) and c["file"] in there))
+
+
 def _to_speak(book: Book, its: list[Item]) -> list[Item]:
-    return [it for it in its if it.excerpt < 0 or not sm.excerpt_segments(book, it.x)[1]]
+    return list(its)                                 # all of it: excerpts too, so the voice can read every quote
 
 
 def split_sentences(text: str) -> list[str]:
@@ -142,8 +154,32 @@ def timed_starts(path: Path, n: int) -> list[float] | None:
     return starts if len(starts) == n else None
 
 
+def heard_starts(path: Path, texts: list[str]) -> list[float]:
+    """When each of a clip's sentences starts, for a voice that doesn't say when it speaks each word: Whisper
+    listens (as when matching an audiobook), the sentences' words are found in what it heard, and each start
+    moves to the end of the pause just before it. [] if the sentences can't all be placed."""
+    import soundfile as sf
+    from .align import rough_times
+    from .audiotools import Word, _model, decode, pauses
+    from .textprep import Sent
+    audio = decode(path, 0.0, sf.info(path).duration + 1.0)
+    segments, _ = _model().transcribe(audio, language="en", word_timestamps=True, beam_size=1,
+                                      condition_on_previous_text=False, vad_filter=False)
+    heard = [Word(w.word, 0, w.start, w.end) for seg in segments for w in seg.words]
+    times = rough_times([Sent(i, 0, "body", t) for i, t in enumerate(texts)], heard)
+    if not heard or not all(times):
+        return []
+    gaps = pauses(audio)
+    starts = []
+    for _f, a, _b in times:
+        near = [g[1] for g in gaps if a - SNAP[0] <= g[1] <= a + SNAP[1]]
+        starts.append(round(min(near, key=lambda e: abs(e - a)) if near else a, 3))
+    return starts if all(b > a for a, b in zip(starts, starts[1:])) else []
+
+
 def clip_sentences(path: Path, texts: list[str]) -> list[float]:
-    """When each sentence starts in a clip that speaks them: from the voice's word timings if it gave them, else
+    """When each sentence starts in a clip that speaks them: from the times kept beside it (the voice's word timings,
+    or what Whisper heard: heard_starts) if there are any, else
     the voice pauses between sentences, so the starts are the pauses that best fit the sentences' lengths."""
     timed = timed_starts(path, len(texts))
     if timed is not None:
@@ -227,7 +263,7 @@ def generate(book: Book, settings, progress: Callable[[str, float], None] = lamb
         target = book_loudness(book, ch) if ch else None
     target = TARGET_LUFS if target is None else target
     key = voices.key({**profile, "dictionaries": []}, settings, "summary", VERSION, round(target, 1))
-    lexicon = _lexicon(profile)
+    lexicon = _lexicon(profile, voices.tts_settings(profile, settings).engine)
     d = folder(book)
     d.mkdir(parents=True, exist_ok=True)
     part = its is not None
@@ -285,6 +321,23 @@ def generate(book: Book, settings, progress: Callable[[str, float], None] = lamb
         progress(f"Narrating the summary: {done:,} of {total:,} words"
                  + (f", about {max(1, round(left))} min left" if left else "") + "…", done / total)
         made[text_id(it)] = {"file": path.name, "seconds": round(sf.info(path).duration, 3)}
+    if not timed:                                        # the voice gave no word times: Whisper listens for them
+        import json
+        late = []
+        for it in todo:
+            p = d / made[text_id(it)]["file"]
+            texts = split_sentences(it.text) if it.kind != "heading" else []
+            if len(texts) > 1 and not p.with_suffix(".json").exists():
+                late.append((p, texts))
+        for k, (p, texts) in enumerate(late):
+            if should_stop():
+                raise Stopped()
+            progress(f"Timing the summary's sentences: {k + 1:,} of {len(late):,} paragraphs…", k / len(late))
+            try:
+                starts = heard_starts(p, texts)
+            except Exception:  # noqa: BLE001 - then the pauses decide
+                starts = []
+            p.with_suffix(".json").write_text(json.dumps({"starts": starts}), encoding="utf-8")
     old = _manifest(book)
     if part and old.get("key") == key:
         made = {**old.get("clips", {}), **made}

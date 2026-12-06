@@ -259,6 +259,8 @@ class NamedVoiceEditor(QWidget):
         # engines with a list of voices to pick from (Edge, Google…), and their own options
         self.pickers = {key: VoicePicker(info, preview, report)
                         for key, info in REGISTRY.items() if info.voices is not None}
+        for picker in self.pickers.values():     # hidden from the start: measured all at once before the
+            picker.hide()                        # engine hid the others, they opened the window far too wide
         self.option_fields: dict[tuple[str, str], QLineEdit] = {}
         for key, info in REGISTRY.items():
             for o in info.options:

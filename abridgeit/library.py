@@ -12,6 +12,7 @@ path, size and modified time, and the book reports files that went missing or ch
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shutil
@@ -22,6 +23,7 @@ from pathlib import Path
 from send2trash import send2trash
 
 from . import audio as aud
+from . import dict_paths as dp
 from .epub import epub_metadata, extract_chapters, read_chunks, sanitize_filename, word_count
 
 
@@ -96,6 +98,7 @@ class Book:
     for_listening: bool = False          # bridges are written to be heard (no asides in brackets, no and/or)
     default_keep: int = 0                # % for chapters without a target; 0 = the app setting
     voices: dict = field(default_factory=dict)   # per-book voice overrides by role (voices.py)
+    dictionaries: list = field(default_factory=list)   # its pronunciation dictionaries, first in every voice's
     divided: bool = False                # its chapters were divided further than the EPUB's contents (divide.py)
     added: float = 0                     # when the book was imported (epoch seconds)
     output_folder: str = ""              # where its exported audiobook goes ("" = Settings' outputs folder)
@@ -129,21 +132,8 @@ class Book:
     def load(cls, folder: Path) -> "Book":
         book = cls(folder)
         try:
-            meta = json.loads(book.meta_path.read_text(encoding="utf-8"))
-            book.title, book.author = meta.get("title", ""), meta.get("author", "")
-            book.style = meta.get("style", "")
-            book.genre = meta.get("genre", "nonfiction") or "nonfiction"
-            book.instructions = meta.get("instructions", "")
-            book.for_listening = bool(meta.get("for_listening", False))
-            book.default_keep = int(meta.get("default_keep", 0) or 0)
-            book.voices = meta.get("voices") or {}
-            book.divided = bool(meta.get("divided"))
-            book.added = float(meta.get("added") or 0)
-            book.output_folder = str(meta.get("output_folder") or "")
-            links = meta.get("links") or {}
-            book.linked_epub = links.get("epub")
-            book.linked_audio = list(links.get("audio") or [])
-            book.linked_text = links.get("text")
+            book._apply(json.loads(book.meta_path.read_text(encoding="utf-8")))
+            book._seen = copy.deepcopy(book._fields())
         except (OSError, ValueError):
             pass
         book.refresh()
@@ -323,18 +313,72 @@ class Book:
         self.refresh()
         return self.missing
 
+    # ------------------------------------------------------------ book.json
+    # Several windows can hold their own copy of a book (the book page, the summary, the player). Each copy
+    # remembers book.json as it last read or wrote it (_seen): saving writes only what this copy changed since,
+    # and takes the rest from the file as it is now, so an older copy can't put back settings another saved.
+    _seen = None                         # (not a dataclass field)
+
+    def _apply(self, meta: dict) -> None:
+        self.title, self.author = meta.get("title", ""), meta.get("author", "")
+        self.style = meta.get("style", "")
+        self.genre = meta.get("genre", "nonfiction") or "nonfiction"
+        self.instructions = meta.get("instructions", "")
+        self.for_listening = bool(meta.get("for_listening", False))
+        self.default_keep = int(meta.get("default_keep", 0) or 0)
+        root = self.folder.parent                  # dictionaries are saved by name (dict_paths): full paths here
+        self.voices = {role: dp.profile(p, dp.full, root) for role, p in (meta.get("voices") or {}).items()}
+        self.dictionaries = dp.full([d for d in meta.get("dictionaries") or [] if isinstance(d, str) and d], root)
+        self.divided = bool(meta.get("divided"))
+        self.added = float(meta.get("added") or 0)
+        self.output_folder = str(meta.get("output_folder") or "")
+        links = meta.get("links") or {}
+        self.linked_epub = links.get("epub")
+        self.linked_audio = list(links.get("audio") or [])
+        self.linked_text = links.get("text")
+
+    def _fields(self) -> dict:
+        return {"title": self.title, "author": self.author, "style": self.style, "genre": self.genre,
+                "instructions": self.instructions, "for_listening": self.for_listening,
+                "default_keep": self.default_keep, "voices": self.voices, "added": self.added,
+                "divided": self.divided, "dictionaries": self.dictionaries, "output_folder": self.output_folder,
+                "links": {"epub": self.linked_epub, "audio": self.linked_audio, "text": self.linked_text}}
+
+    def _merged(self) -> dict:
+        """This copy's settings where it changed them, the file's where it didn't."""
+        mine = self._fields()
+        if self._seen is None:
+            return mine
+        try:
+            disk = json.loads(self.meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return mine
+        other = Book(self.folder)
+        other._apply(disk)
+        theirs = other._fields()
+        return {k: (theirs[k] if mine[k] == self._seen.get(k) else mine[k]) for k in mine}
+
+    def sync(self) -> None:
+        """Take up settings another copy of the book saved (keeping this copy's own unsaved changes)."""
+        if self._seen is None:
+            return
+        merged = self._merged()
+        if merged != self._fields():
+            changed = {k for k in merged if merged[k] != self._fields()[k]}
+            self._apply(merged)
+            self._seen = {**self._seen, **copy.deepcopy({k: merged[k] for k in changed})}
+
     def save_meta(self) -> None:
-        self.meta_path.write_text(
-            json.dumps({"title": self.title, "author": self.author, "style": self.style,
-                        "genre": self.genre, "instructions": self.instructions,
-                        "for_listening": self.for_listening,
-                        "default_keep": self.default_keep, "voices": self.voices, "added": self.added,
-                        "divided": self.divided,
-                        **({"output_folder": self.output_folder} if self.output_folder else {}),
-                        "links": {"epub": self.linked_epub, "audio": self.linked_audio,
-                                  "text": self.linked_text}}, indent=2,
-                       ensure_ascii=False),
-            encoding="utf-8")
+        fields = self._merged()
+        self._apply(fields)
+        out = {k: v for k, v in fields.items()
+               if k not in ("dictionaries", "output_folder") or v}       # left out when empty, as before
+        root = self.folder.parent
+        if "dictionaries" in out:
+            out["dictionaries"] = dp.stored(out["dictionaries"], root)
+        out["voices"] = {role: dp.profile(p, dp.stored, root) for role, p in (out.get("voices") or {}).items()}
+        self.meta_path.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+        self._seen = copy.deepcopy(self._fields())
 
     def chapters(self) -> list[Chapter]:
         if not self.chapters_dir.is_dir():
@@ -438,7 +482,7 @@ def _link(path: Path) -> dict:
 def scan_library(root: Path) -> list[Book]:
     if not root or not root.is_dir():
         return []
-    books = [Book.load(d) for d in root.iterdir() if d.is_dir() and not d.name.startswith(".")]
+    books = [Book.load(d) for d in root.iterdir() if d.is_dir() and not d.name.startswith(".") and d.name != dp.FOLDER]
     return sorted(books, key=lambda b: title_key(b.display_title))
 
 

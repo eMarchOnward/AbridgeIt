@@ -172,6 +172,7 @@ class MainWindow(QMainWindow):
             self.summary.brief_requested.connect(self._make_brief)
             self.summary.stop_requested.connect(self._stop_narrating)
         self.summary.open_book(book)
+        self.library.touched(book)                  # a summary read counts as the book read
 
     def _make_summary(self, book: Book):
         self.open_book(book)

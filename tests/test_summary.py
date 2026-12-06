@@ -88,7 +88,7 @@ def test_summary_asks_again_for_a_bad_reply(tmp_path, monkeypatch):
     assert "summary notes (retry)" in calls
 
 
-def test_narration_speaks_all_but_the_audiobooks_own_excerpts(tmp_path, monkeypatch):
+def test_narration_speaks_the_quotes_too_and_they_can_play_from_the_audiobook(tmp_path, monkeypatch):
     from pathlib import Path
     from abridgeit import summary_audio as sa
     from abridgeit.store import Segment
@@ -110,6 +110,18 @@ def test_narration_speaks_all_but_the_audiobooks_own_excerpts(tmp_path, monkeypa
     assert owner == list(range(len(its)))                                  # everything once, in order
     heard = next(n for n, i in enumerate(its) if i.excerpt == 0)
     assert files[segments[heard].file].name == "book.m4b" and segments[heard].start == 5
+    # the voice reads every quote too; the audiobook fills in for one spoken before quotes were
+    assert sa._to_speak(book, its) == its and sa.unspoken(book, its) == 1
+    files, segments, _ = sa.track(book, its, sources, from_book=False)
+    assert files[segments[heard].file].name == "book.m4b"
+    made[sa.text_id(its[heard])] = {"file": "q.flac", "seconds": 3.0}
+    (d / "q.flac").touch()
+    sm._write(sm.folder(book) / "speech.json", {"voice": "V", "clips": made})
+    assert sa.unspoken(book, its) == 0
+    files, segments, _ = sa.track(book, its, sources, from_book=False)
+    assert files[segments[heard].file].name == "q.flac" and segments[heard].end == 3.0
+    files, segments, _ = sa.track(book, its, sources)                     # and back: from the audiobook
+    assert files[segments[heard].file].name == "book.m4b"
     its[1].text = "Changed."                                               # never a clip made from other text
     assert sa.track(book, its, sources) is None
 
@@ -275,3 +287,70 @@ def test_a_voice_that_times_its_words_says_where_the_summarys_sentences_start(tm
     spoken.clear()
     sa.generate(book, Settings(), its=its)
     assert spoken == []                                                    # kept, with its timings
+
+
+def test_reading_a_summary_counts_as_reading_the_book(tmp_path, monkeypatch):
+    import os
+    import time
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from abridgeit.gui.summary_view import SummaryWindow
+    from abridgeit.settings import Settings
+    app = QApplication.instance() or QApplication([])
+    book, calls = _book(tmp_path), []
+    monkeypatch.setattr(sm, "ask_claude", _fake(calls))
+    monkeypatch.setattr(sm, "MIN_CHAPTER", 50)
+    sm.make(book, sm.Options())
+    book.epub = None
+    assert book.store.last_played() == 0
+    w = SummaryWindow(Settings())
+    w.open_book(book)
+    assert time.time() - book.store.last_played() < 5
+    state = book.store._state()
+    state["last_played"] = 1
+    book.store._save_state(state)
+    w._save_place()                                                         # scrolling through it, too
+    assert book.store.last_played() > 1
+    w.close()
+    app.processEvents()
+
+
+def test_a_voice_without_word_times_has_its_sentences_timed_by_what_whisper_hears(tmp_path, monkeypatch):
+    import numpy as np
+    import soundfile as sf
+    from abridgeit import audiotools, summary_audio as sa
+    sr = 16000
+    tone = lambda s: 0.3 * np.sin(np.arange(int(s * sr)) * 0.2).astype(np.float32)
+    hush = lambda s: np.zeros(int(s * sr), np.float32)
+    # a pause inside the first sentence, longer than the ones between sentences
+    audio = np.concatenate([hush(0.15), tone(1.0), hush(0.6), tone(1.2), hush(0.3), tone(1.0), hush(0.3), tone(0.5),
+                            hush(0.5)])
+    clip = tmp_path / "c.flac"
+    sf.write(clip, audio, sr)
+    texts = ["First one, said slowly — with a pause.", "Second one here.", "Third."]
+    words = [("First", .15), ("one,", .4), ("said", .7), ("slowly", .9), ("with", 1.75), ("a", 2.0), ("pause.", 2.4),
+             ("Second", 3.27), ("one", 3.6), ("here.", 3.9), ("Third.", 4.6)]
+    seg = NS(words=[NS(word=w, start=t, end=t + 0.25) for w, t in words])
+    monkeypatch.setattr(audiotools, "_model", lambda: NS(transcribe=lambda *a, **k: ([seg], None)))
+    monkeypatch.setattr(audiotools, "decode", lambda path, a, b, sr=sr: sf.read(path, dtype="float32")[0])
+    starts = sa.heard_starts(clip, texts)
+    assert starts[1:] == [3.25, 4.55]                    # moved to where the speech starts again
+    seg.words = seg.words[:3]                           # most of it not heard: the pauses decide
+    assert sa.heard_starts(clip, texts) == []
+
+
+def test_a_double_clicked_word_finds_the_key_term_its_part_of():
+    terms = [{"name": "Mandate of Heaven", "def": "m"}, {"name": "Golden Road", "def": "g"}, {"name": "Road", "def": "r"},
+             {"name": "stupa", "def": "s"}, {"name": "Esoteric Buddhism (Vajrayana)", "def": "e"}]
+
+    def at(text, word):
+        a = text.index(word)
+        return (sm.term_at(terms, text, a, a + len(word)) or {}).get("def")
+    assert at("He held the Mandate of Heaven firmly.", "Heaven") == "m"
+    assert at("the mandate was his", "mandate") is None                  # only the whole term
+    assert at("along the golden road east", "road") == "g"               # the longest term round it
+    assert at("a long road", "road") == "r"
+    assert at("many stupas stood", "stupas") == "s" and at("Indra’s stupa’s dome", "stupa’s") == "s"
+    assert at("a stupendous view", "stupendous") is None
+    assert at("Esoteric Buddhism spread", "Buddhism") == "e"             # (an aside in the name isn't needed)
+    assert sm.term_at(None, "road", 0, 4) is None

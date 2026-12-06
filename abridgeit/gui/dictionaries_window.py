@@ -1,8 +1,9 @@
 """Dictionaries: the pronunciation dictionaries in the dictionaries folder, and tools to build them.
 Ported from NarrateIt's Dictionaries window.
 
-The app's narrator and bridge voices each use an ordered list of dictionaries (Settings → Voices), marked
-N1, N2… and B1, B2… here; a book's own voices can have their own lists.
+The app's narrator and bridge voices each use an ordered list of dictionaries (Settings → Voices), and each book
+can have its own (Book.dictionaries, ahead of its voices'); each dictionary is listed with what uses it. Review…
+plays a dictionary's words with any voice, to edit them or take them out (pronunciation_dialog.py).
 
 open_window(settings) shows it (one window for the app). `signals.lists_changed` carries a change to
 dictionary lists, change(where, role, dictionaries) -> dictionaries, with where "app" or a book's folder:
@@ -12,14 +13,13 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, Qt, QUrl, Signal
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFormLayout, QGroupBox, QInputDialog, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
+                               QMessageBox, QVBoxLayout, QWidget)
 
 from .. import bridge_audio, dictionary_files as df, voice_sets, voices
 from .common import WindowMemory, app_settings, button, edit_books, show_in_explorer, show_tool_window
@@ -127,21 +127,19 @@ class DictionariesWindow(QWidget):
 
         new_btn = button("New…", tip="Create an empty dictionary in the dictionaries folder")
         new_btn.clicked.connect(self._new_dictionary)
-        wordlist_btn = button("New from Word List…", tip="Make a dictionary by going through a list of words: "
-                              "listen to each, respell the ones that sound wrong")
-        wordlist_btn.clicked.connect(lambda: self._word_list(new=True))
+        review_btn = button("Review…", accent=True, tip="The selected dictionary's words in a list: play them one "
+                            "by one or all together with any voice, edit them, untick the ones to take out")
+        review_btn.clicked.connect(lambda: self._review(self._selected()))
         add_words_btn = button("Add Words…", tip="Go through a list of words and add the ones you respell to the "
                                "selected dictionary")
         add_words_btn.clicked.connect(lambda: self._word_list(new=False))
-        edit_btn = button("Edit", accent=True, tip="Go through the selected dictionary's entries one at a time: "
+        edit_btn = button("Edit…", tip="Go through the selected dictionary's entries one at a time: "
                           "listen, change them, Accept or Skip")
         edit_btn.clicked.connect(lambda: self._walk_dictionary(self._selected()))
         combine_btn = button("Combine…", tip="Make one dictionary from several, keeping just the entries that are "
                              "used when they're used together (a word's entry in the higher one wins)")
         combine_btn.clicked.connect(self._combine)
-        folder_btn = button("Folder…", tip="Choose the folder your dictionaries are kept in")
-        folder_btn.clicked.connect(self._choose_folder)
-        open_btn = button("Open Folder")
+        open_btn = button("Open Folder", tip="The library's _dictionaries folder, where they're kept")
         open_btn.clicked.connect(lambda: df.folder(self.settings) and os.startfile(df.folder(self.settings)))
 
         self.folder_label = note("")
@@ -150,49 +148,13 @@ class DictionariesWindow(QWidget):
         self.list.customContextMenuRequested.connect(self._context_menu)
         self.list.itemDoubleClicked.connect(lambda item: self._open(item.data(Qt.UserRole)))
         self.list.currentItemChanged.connect(self._update_entry_status)
-
-        # build an entry
-        box = QGroupBox("Build an entry")
-        form = QFormLayout(box)
-        self.entry_word = QLineEdit()
-        self.entry_word.setPlaceholderText("the word as written, e.g. Smolin")
-        self.entry_sounds = QLineEdit()
-        self.entry_sounds.setPlaceholderText("spell it how it sounds, e.g. smoh lin")
-        self.entry_sounds.setToolTip("A sounds-like spelling; put the stressed part in CAPITALS, e.g. "
-                                     "'fanner uh ZOH ik'. Leave it empty and click Get Phonemes to start "
-                                     "from how the word is said now.")
-        for f in (self.entry_word, self.entry_sounds):
-            f.textEdited.connect(self._on_entry_parts_edited)
-        self.entry_line = QLineEdit()
-        self.entry_line.setPlaceholderText("word = respelling   or   word = /phonemes/")
-        self.entry_line.setToolTip("The line that goes in the dictionary. You can edit it, e.g. to move a "
-                                   "stress mark ˈ in the phonemes.")
-        self.phonemes_btn = button("Get Phonemes", tip="Turn the sounds-like spelling (or the word itself) into "
-                                   "exact phonemes, which you can then fine-tune")
-        self.phonemes_btn.clicked.connect(self._entry_get_phonemes)
-        self.entry_sentence = QLineEdit()
-        self.entry_sentence.setPlaceholderText("(optional) a sentence using the word, to hear it in context")
-        self.voice = QComboBox()
-        self.voice.setToolTip("The voice used to try words, here and in the word list (without its dictionaries)")
+        self.list.setAlternatingRowColors(False)
+        # the voice Add Words and Edit try words with (they show it as their own Voice and set it here)
+        self.voice = QComboBox(self)
+        self.voice.hide()
         self._voice_key = "role:narrator"
         self.voice.currentIndexChanged.connect(lambda *_: setattr(self, "_voice_key", self.voice.currentData()))
-        form.addRow("Word", self.entry_word)
-        form.addRow("Sounds like", self.entry_sounds)
-        form.addRow("Entry", hbox(self.entry_line, self.phonemes_btn))
-        form.addRow("Test with", self.entry_sentence)
-        form.addRow("Voice", hbox(self.voice, None))
-        self.before_btn = button("▶ Before", tip="How it's said now, without any dictionary")
-        self.before_btn.clicked.connect(lambda: self._entry_play(with_entry=False))
-        self.after_btn = button("▶ After", tip="How it's said with this entry")
-        self.after_btn.clicked.connect(lambda: self._entry_play(with_entry=True))
-        copy_btn = button("Copy", tip="Copy the entry, to paste into a dictionary yourself")
-        copy_btn.clicked.connect(self._entry_copy)
-        self.add_btn = button("Add to Dictionary", accent=True, tip="Add the entry to the selected dictionary "
-                              "(replacing the word's old entry, if it has one)")
-        self.add_btn.clicked.connect(self._entry_add)
-        form.addRow(hbox(self.before_btn, self.after_btn, None, copy_btn, self.add_btn))
         self.entry_status = note("")
-        form.addRow(self.entry_status)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 12, 16, 12)
@@ -200,14 +162,14 @@ class DictionariesWindow(QWidget):
         title.setObjectName("DetailTitle")
         lay.addWidget(title)
         lay.addWidget(self.folder_label)
-        lay.addWidget(hbox(new_btn, wordlist_btn, add_words_btn, edit_btn, combine_btn, None, folder_btn, open_btn))
+        lay.addWidget(hbox(new_btn, add_words_btn, review_btn, edit_btn, combine_btn, None, open_btn))
         lay.addWidget(self.list, 1)
         self.coverage = note("")
         lay.addWidget(self.coverage)
-        lay.addWidget(note("Double-click to open in your text editor. N1, N2… the narrator's dictionaries and "
-                           "B1, B2… the bridges', in order of priority (Settings → Voices); right-click to "
-                           "change them. A book's own voices can choose their own in its settings."))
-        lay.addWidget(box)
+        lay.addWidget(self.entry_status)
+        lay.addWidget(note("Double-click to open in your text editor; right-click for which of the app's voices "
+                           "use it (Settings → Voices has their order). A book chooses its own in its settings "
+                           "(Voices), and any book can use any of them."))
 
         self.watcher = QFileSystemWatcher(self)
         self.watcher.directoryChanged.connect(lambda *_: self.refresh())
@@ -253,23 +215,18 @@ class DictionariesWindow(QWidget):
         selected = self._selected()
         folder = df.folder(self.settings)
         self.folder_label.setText(str(Path(folder)) if folder else
-                                  "No dictionaries folder yet: click Folder… (or New…) to choose one.")
+                                  "Choose a library folder in Settings first: the dictionaries are kept in it.")
         files = df.files(self.settings)
         for lst in lists.values():
             files += [p for p in lst if not any(df.same(p, f) for f in files)]
         self.list.blockSignals(True)
         self.list.clear()
         for path in files:
-            marks = [f"{ROLE_MARK[role]}{i}" for role, lst in lists.items()
-                     for i, p in enumerate(lst, 1) if df.same(p, path)]
-            missing = "" if os.path.isfile(path) else "  (not found)"
-            item = QListWidgetItem(f"{' '.join(marks):<8}  {Path(path).name}{missing}")
+            users = self._users(path, short=True)
+            missing = "  (not found)" if not os.path.isfile(path) else ""
+            item = QListWidgetItem(f"{Path(path).name}{missing}" + (f"   (used by {', '.join(users)})" if users else ""))
             item.setData(Qt.UserRole, path)
-            item.setToolTip(str(Path(path)))
-            if marks:
-                font = item.font()
-                font.setBold(True)
-                item.setFont(font)
+            item.setToolTip(str(Path(path)) + (f"\nUsed by {', '.join(self._users(path))}" if users else ""))
             self.list.addItem(item)
             if selected and df.same(path, selected):
                 self.list.setCurrentItem(item)
@@ -306,6 +263,11 @@ class DictionariesWindow(QWidget):
         if books:
             def edit(book):
                 done = False
+                if book.dictionaries:                            # its own, first in both voices
+                    new = change(book.folder, "book", list(book.dictionaries))
+                    if new != book.dictionaries:
+                        book.dictionaries = new
+                        done = True
                 for role, p in (book.voices or {}).items():
                     if isinstance(p, dict) and p.get("dictionaries"):
                         new = change(book.folder, role, list(p["dictionaries"]))
@@ -334,6 +296,7 @@ class DictionariesWindow(QWidget):
         path = item.data(Qt.UserRole)
         lists = df.app_lists(self.settings)
         menu = QMenu(self)
+        menu.addAction("Review…", lambda: self._review(path))
         menu.addAction("Edit…", lambda: self._walk_dictionary(path))
         menu.addAction("Open", lambda: self._open(path))
         menu.addSeparator()
@@ -356,11 +319,17 @@ class DictionariesWindow(QWidget):
         menu.addAction("Delete…", lambda: self._delete(path))
         menu.exec(self.list.viewport().mapToGlobal(pos))
 
-    def _users(self, path: str) -> list[str]:
-        out = [f"the {voices.ROLES[r].rstrip('s').lower()}" for r, lst in df.app_lists(self.settings).items()
+    def _users(self, path: str, short: bool = False) -> list[str]:
+        """What uses a dictionary: the app's voices ("global narrator"), then books (by title; short: a count
+        past two)."""
+        out = [f"{'global' if short else 'the app’s'} {voices.ROLES[r].rstrip('s').lower()}"
+               for r, lst in sorted(df.app_lists(self.settings).items(), key=lambda x: x[0] != "narrator")
                if any(df.same(p, path) for p in lst)]
-        n = sum(1 for b in self._books() if any(df.same(p, path) for lst in df.book_lists(b).values() for p in lst))
-        return out + ([f"{n} book{'s' if n != 1 else ''}' own voices"] if n else [])
+        books = [b.display_title for b in self._books()
+                 if any(df.same(p, path) for lst in df.book_lists(b).values() for p in lst)]
+        if short and len(books) > 2:
+            return out + [f"{len(books)} books"]
+        return out + books
 
     def _delete(self, path: str):
         users = self._users(path)
@@ -386,18 +355,12 @@ class DictionariesWindow(QWidget):
         else:
             os.startfile(path)
 
-    def _choose_folder(self) -> str:
-        chosen = QFileDialog.getExistingDirectory(self, "Choose a Folder for Your Dictionaries",
-                                                  df.folder(self.settings))
-        if chosen:
-            self.settings.dictionaries_folder = chosen
-            self.settings.save()
-            self.refresh()
-            signals.files_changed.emit()
-        return chosen
-
     def _need_folder(self) -> str:
-        return df.folder(self.settings) or self._choose_folder()
+        folder = df.folder(self.settings)
+        if not folder:
+            _warn(self, "No Library Folder", "Choose a library folder in Settings first: the dictionaries are kept "
+                                             "in its _dictionaries folder.")
+        return folder
 
     def _walk_dictionary(self, path: str):
         """Go through a dictionary's own entries in the word list window."""
@@ -415,6 +378,22 @@ class DictionariesWindow(QWidget):
             _warn(self, "No Entries", f"{Path(path).name} has no entries yet. Use Add Words… to add some.")
             return
         WordListDialog(self, Path(path).parent, Path(path), edit=True).exec()
+        self._update_entry_status()
+
+    def _review(self, path: str):
+        """The dictionary's words in the Pronunciations window: played by the app's narrator (or any named voice),
+        edited, or unticked to take out."""
+        from .pronunciation_dialog import PronunciationDialog
+        if not path:
+            _warn(self, "No Dictionary", "Select a dictionary in the list first.")
+            return
+        if not os.path.isfile(path):
+            _warn(self, "Dictionary Missing", f"{path} not found.")
+            return
+        dlg = PronunciationDialog(None, self.settings, self, dictionary=path, role="narrator",
+                                  profile=voices.app_profile(self.settings, "narrator"), custom=False)
+        if dlg.exec() and dlg.changed:
+            self._note(f"Changed {dlg.changed} entr{'ies' if dlg.changed != 1 else 'y'} in {Path(path).name}")
         self._update_entry_status()
 
     def _word_list(self, new: bool):
@@ -565,13 +544,7 @@ class DictionariesWindow(QWidget):
             self._select(target)
             signals.files_changed.emit()
 
-    # ── Building an entry ────────────────────────────────────────────────────
-
-    def _on_entry_parts_edited(self, *_):
-        word, sounds = self.entry_word.text().strip(), self.entry_sounds.text().strip()
-        # lowercased: CAPITALS only mark stress for Get Phonemes, and "ZOH" might be read as letters
-        self.entry_line.setText(f"{word} = {sounds.lower()}" if word and sounds else "")
-        self._update_entry_status()
+    # ── What the selected dictionary has ─────────────────────────────────────
 
     @staticmethod
     def coverage_text(path: str) -> str:
@@ -586,92 +559,15 @@ class DictionariesWindow(QWidget):
         text = (f"{Path(path).name}: {c['entries']} entries – {c['phonemes']} phonemes "
                 f"(Kokoro, Google Chirp), {c['respellings']} respellings (every voice)")
         if c["phonemes"]:
-            text += (f"; {c['both']} of the phoneme entries also have a respelling for Edge and Gemini"
-                     if c["both"] else "; none of the phoneme entries has a respelling, so Edge and Gemini skip them")
+            text += (f"; Edge and Gemini say {c['phonemes'] - c['marked']} of the phoneme entries their own way"
+                     + (f" and use the respelling of {c['marked']} (ticked in Review)" if c["marked"] else ""))
         if c["misaki"]:
             text += f". {c['misaki']} are in Misaki's notation: right-click → Convert Phonemes to Standard IPA"
         return text + "."
 
     def _update_entry_status(self, *_):
-        from ..speech.dictionary import entry_line
         target = self._selected()
         self.coverage.setText(self.coverage_text(target) if target and os.path.isfile(target) else "")
-        word = self.entry_word.text().strip()
-        if not target:
-            text = "Select a dictionary in the list (or click New…) to add entries to it."
-        else:
-            text = f"Adds to {Path(target).name}."
-            try:
-                old = entry_line(target, word) if word and os.path.isfile(target) else None
-            except (OSError, UnicodeDecodeError):
-                old = None
-            if old is not None:
-                text += f" It already has: {old.strip()}"
-        self.entry_status.setText(text)
-
-    def _parsed_entry(self) -> str | None:
-        line = self.entry_line.text().strip()
-        word, _, value = line.partition("=")
-        if not word.strip() or not value.strip():
-            _warn(self, "No Entry", "Type a word and how it sounds (or click Get Phonemes) to make an entry "
-                  "like 'Smolin = smoh lin'.")
-            return None
-        return line
-
-    def _entry_get_phonemes(self):
-        word = self.entry_word.text().strip()
-        if not word:
-            _warn(self, "No Word", "Type the word first.")
-            return
-        sounds = self.entry_sounds.text().strip()
-        backup = f" | {sounds.lower()}" if sounds else ""   # for voices that can't take phonemes
-        self.respelling_to_phonemes(sounds or word, lambda ps: self.entry_line.setText(f"{word} = /{ps}/{backup}"))
-
-    def _entry_play(self, with_entry: bool):
-        text = self.entry_sentence.text().strip() or self.entry_word.text().strip()
-        if not text:
-            _warn(self, "No Word", "Type the word (or a test sentence) first.")
-            return
-        word = self.entry_word.text().strip()
-        if word and not re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE):
-            self._note(f"(The test sentence doesn't contain '{word}', so the entry won't change it.)")
-        line = None
-        if with_entry:
-            line = self._parsed_entry()
-            if line is None:
-                return
-        self.speak_entry(text, line)
-
-    def _entry_copy(self):
-        line = self._parsed_entry()
-        if line is not None:
-            QApplication.clipboard().setText(line)
-            self._note(f"Copied: {line}")
-
-    def _entry_add(self):
-        from ..speech.dictionary import entry_line, set_entry
-        line = self._parsed_entry()
-        if line is None:
-            return
-        target = self._selected()
-        if not target:
-            _warn(self, "No Dictionary", "Select a dictionary in the list (or click New…) to add the entry to.")
-            return
-        word = line.partition("=")[0].strip()
-        try:
-            old = entry_line(target, word) if os.path.isfile(target) else None
-            if old is not None and old.strip() == line:
-                self._note(f"{Path(target).name} already has: {line}")
-                return
-            if old is not None and not _ask(self, "Replace Entry", f"{Path(target).name} already has:\n\n"
-                                            f"{old.strip()}\n\nReplace it with:\n\n{line}"):
-                return
-            set_entry(target, line)
-        except (OSError, UnicodeDecodeError, ValueError) as e:
-            _warn(self, "Couldn't Add", f"{Path(target).name}: {e}")
-            return
-        self._note(f"{'Replaced' if old is not None else 'Added'} in {Path(target).name}: {line}")
-        self._update_entry_status()
 
     # ── Speaking (also used by the word list window) ─────────────────────────
 
@@ -699,8 +595,7 @@ class DictionariesWindow(QWidget):
         return not missing
 
     def _busy(self, busy: bool):
-        for b in (self.phonemes_btn, self.before_btn, self.after_btn):
-            b.setEnabled(not busy)
+        pass                                     # the word list window shows its own state
 
     def _run(self, func, on_done) -> bool:
         if self._task is not None:

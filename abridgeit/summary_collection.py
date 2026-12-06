@@ -61,7 +61,8 @@ def track(e: Entry) -> tuple[list[Path], list[Segment], list[int]] | None:
     """Its narration, as summary_audio.track gives it; None if it isn't narrated in full."""
     its = items(e)
     sources = [sm.excerpt_segments(e.book, it.x) for it in its if it.x]
-    return sa.track(e.book, its, sources)
+    from .settings import Settings
+    return sa.track(e.book, its, sources, Settings.load().summary_quotes_from_book)
 
 
 def to_speak(e: Entry) -> int:

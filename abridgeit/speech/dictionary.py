@@ -1,7 +1,8 @@
 """Pronunciation dictionary: 'word = /phonemes/' and 'word = respelling' entries.
 
 A phoneme entry can carry a respelling too, for engines that can't take phonemes (Edge, Gemini):
-'Kimeu = /kɪmˈeɪu/ | ki MAY oo'. Phonemes are kept as standard IPA; Misaki's one-letter
+'Kimeu = /kɪmˈeɪu/ | ki MAY oo'. They use it only when it's marked with '!' ('|! ki MAY oo'): otherwise they say
+the word their own way, which for names they know is usually better than any respelling. Phonemes are kept as standard IPA; Misaki's one-letter
 diphthongs (A, I, O, W…) are understood too, and to_ipa turns them into IPA.
 """
 
@@ -93,25 +94,32 @@ NEW_DICTIONARY = """\
 # Pronunciation dictionary: one entry per line, '#' starts a comment.
 #   word = /phonemes/                 exact sounds (IPA), e.g.  Smolin = /smˈoʊlɪn/
 #   word = respelling                 sounds-like spelling, e.g.  Nguyen = win
-#   word = /phonemes/ | respelling    both: Kokoro and Google Chirp use the phonemes, Edge and
-#                                     Gemini (which can't take phonemes) the respelling
+#   word = /phonemes/ | respelling    both: Kokoro and Google Chirp use the phonemes; Edge and
+#                                     Gemini (which can't take phonemes) say the word their own way
+#   word = /phonemes/ |! respelling   ... and Edge and Gemini use the respelling
 # Matching is whole-word and ignores case. Build entries in the Dictionaries window.
 """
 
-_PHONEME_VALUE = re.compile(r"^/(.+?)/\s*(?:\|\s*(.*?))?\s*$")
+_PHONEME_VALUE = re.compile(r"^/(.+?)/\s*(?:\|(!?)\s*(.*?))?\s*$")
 
 
 def parse_value(value: str) -> tuple[str | None, str | None]:
     """An entry's value as (phonemes, respelling): '/kɪmˈeɪu/ | ki may oo', '/kɪmˈeɪu/' or 'win'."""
     m = _PHONEME_VALUE.match(value.strip())
     if m:
-        return m.group(1).strip() or None, (m.group(2) or "").strip() or None
+        return m.group(1).strip() or None, (m.group(3) or "").strip() or None
     return None, value.strip() or None
 
 
-def format_value(phonemes: str | None, respelling: str | None) -> str:
+def respelling_marked(value: str) -> bool:
+    """Whether a phoneme entry's respelling is marked for Edge and Gemini to use ('/…/ |! respelling')."""
+    m = _PHONEME_VALUE.match(value.strip())
+    return bool(m and m.group(2) and (m.group(3) or "").strip())
+
+
+def format_value(phonemes: str | None, respelling: str | None, marked: bool = False) -> str:
     if phonemes:
-        return f"/{phonemes}/" + (f" | {respelling}" if respelling else "")
+        return f"/{phonemes}/" + (f" |{'!' if marked else ''} {respelling}" if respelling else "")
     return respelling or ""
 
 
@@ -192,13 +200,29 @@ def to_misaki(ps: str, british: bool = False) -> str:
     return ps
 
 
+_STRESSED = re.compile(r"^[A-Z]{2,}$")
+
+
+def said_respelling(respelling: str, word: str = "") -> str:
+    """A respelling as a voice should get it in place of `word`. One written in syllables with the stressed one in
+    capitals ("dal RIM pul") is joined into one lower-case word ("dal-rim-pul"): voices read capitals as an
+    abbreviation and loose syllables as separate words ("uh SHOH kuh" came out as "This is Joe H. Koo"). It's
+    capitalised like the word it stands for. Any other respelling ("win") is used as written."""
+    parts = respelling.split()
+    if len(parts) < 2 or not any(_STRESSED.match(re.sub(r"[^A-Za-z]", "", p)) for p in parts):
+        return respelling
+    joined = "-".join(p.lower() for p in parts)
+    return joined[:1].upper() + joined[1:] if word[:1].isupper() else joined
+
+
 class Pronouncer:
     """Applies a pronunciation dictionary: respellings as text, phoneme entries as segments.
 
     mode: how the engine takes phoneme entries.
       "phonemes"  Kokoro: as phonemes in Kokoro's form (split() gives the segments)
       "ipa"       Google Chirp: as standard IPA sent alongside the text (ipa_in())
-      "respell"   Edge, Gemini: not at all, so their respelling is used instead, if they have one
+      "respell"   Edge, Gemini: not at all; their respelling is used instead where it's marked ('|!'), and
+                  otherwise the voice says the word its own way
     """
 
     def __init__(self, entries: dict[str, str], language: str = "en-us", mode: str = "phonemes"):
@@ -207,11 +231,11 @@ class Pronouncer:
         parsed = {k: parse_value(v) for k, v in entries.items()}
         self.respellings = {k: r for k, (ps, r) in parsed.items() if not ps and r}
         phonemes = {k: ps for k, (ps, _r) in parsed.items() if ps}
-        self.unusable = 0        # phoneme entries this engine can't use at all
+        self.unusable = 0        # phoneme entries this engine leaves to the voice
         if mode == "respell":
             for k, ps in phonemes.items():
                 backup = parsed[k][1]
-                if backup:
+                if backup and respelling_marked(entries[k]):
                     self.respellings[k] = backup
                 else:
                     self.unusable += 1
@@ -229,8 +253,8 @@ class Pronouncer:
         if self.respellings:
             parts.append(f"{len(self.respellings)} as respellings")
         if self.unusable:
-            parts.append(f"{self.unusable} phoneme entries skipped: this voice can't take phonemes, and they "
-                         "have no respelling ('word = /phonemes/ | respelling')")
+            parts.append(f"{self.unusable} phoneme entries left to the voice: it can't take phonemes, so it says "
+                         "those words its own way unless a respelling is marked ('word = /phonemes/ |! respelling')")
         return ", ".join(parts)
 
     def ipa_in(self, text: str) -> list[tuple[str, str]]:
@@ -253,7 +277,7 @@ class Pronouncer:
     def respell(self, text: str) -> str:
         if self._respell_re is None:
             return text
-        return self._respell_re.sub(lambda m: self.respellings[m.group(0).lower()], text)
+        return self._respell_re.sub(lambda m: said_respelling(self.respellings[m.group(0).lower()], m.group(0)), text)
 
     def split(self, text: str) -> list[tuple[str, str | None]]:
         """Respell, then split into (text, None) and (phonemes, word) segments."""
@@ -357,13 +381,14 @@ def pronouncer_for(settings, mode: str = "phonemes") -> "Pronouncer | None":
 def coverage(path: str) -> dict:
     """How a dictionary's entries serve each kind of engine: counts of respellings, phoneme
     entries, phoneme entries with a respelling too, and phoneme entries in Misaki's notation."""
-    c = {"entries": 0, "respellings": 0, "phonemes": 0, "both": 0, "misaki": 0}
+    c = {"entries": 0, "respellings": 0, "phonemes": 0, "both": 0, "marked": 0, "misaki": 0}
     for _word, value in read_entries(path):
         ps, r = parse_value(value)
         c["entries"] += 1
         if ps:
             c["phonemes"] += 1
             c["both"] += bool(r)
+            c["marked"] += respelling_marked(value)
             c["misaki"] += is_misaki(ps)
         else:
             c["respellings"] += 1

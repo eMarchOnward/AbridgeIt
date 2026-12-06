@@ -214,9 +214,9 @@ class SettingsDialog(QDialog):
         self.jump_forward = _spin(1, 120, s.jump_forward, " s")
         self.speed_step = _combo({step: f"{step:.2f}×" for step in (0.05, 0.1, 0.25, 0.5)}, s.speed_step)
         self.reader_width = _spin(400, 1600, s.reader_width, " px", 20)
-        self.follow = _combo({"underline": "Underline", "highlight": "Highlight", "none": "None"},
-                             s.follow_style)
-        self.follow.setToolTip("Colours are in the player's Aa menu")
+        self.follow = _combo({"margin": "Margin bar", "underline": "Underline", "highlight": "Highlight",
+                              "none": "None"}, s.follow_style)
+        self.follow.setToolTip("The accent colour is in the player's Aa menu")
         self.bridge_mode = _combo({"voice": "Speak it with the bridge voice", "pause": "Pause so I can read it"},
                                   s.bridge_mode)
         self.bridge_pause = _dspin(0, 15, s.bridge_pause, 0.5, " s", 1)
@@ -491,10 +491,6 @@ class SettingsDialog(QDialog):
                                       s.tts_provider)
         self.tts_provider.setCurrentIndex(max(0, self.tts_provider.findData(s.tts_provider)))
         self.tts_provider.setToolTip("ONNX Runtime execution provider for Kokoro (CPU, CUDA, DirectML…)")
-        from .. import dictionary_files
-        self.dict_folder = QLineEdit(s.dictionaries_folder)
-        self._dict_folder_before = s.dictionaries_folder
-        self.dict_folder.setPlaceholderText(f"({dictionary_files.folder(s) or 'not chosen'})")
         named = button("Named voices…", tip="Make, rename and change named voices, and try them")
         named.clicked.connect(self._named_voices)
         dicts = button("Dictionaries…", tip="The pronunciation dictionaries: build entries, check word lists, "
@@ -516,7 +512,6 @@ class SettingsDialog(QDialog):
         form.addRow("Provider", provider_row)
         form.addRow("", _note("Default runs Kokoro on the CPU. GPU providers appear only with a GPU build of ONNX "
                               "Runtime (such as onnxruntime-directml)."))
-        form.addRow("Dictionaries folder", self._browse_row(self.dict_folder, folder=True))
         form.addRow("", _note("Pronunciation dictionaries (.txt) live here."))
         form.addRow("", windows)
         page = _page(form)
@@ -613,8 +608,6 @@ class SettingsDialog(QDialog):
         s.tts_model_path = self.tts_model.text().strip()
         s.tts_voices_path = self.tts_voices.text().strip()
         s.tts_provider = self.tts_provider.currentData() or ""
-        if self.dict_folder.text().strip() != self._dict_folder_before:   # (the Dictionaries window may change it)
-            s.dictionaries_folder = self.dict_folder.text().strip()
         self._save_google_key()
         s.import_mode = self.mode.currentData()
         s.dict_pause = self.dict_pause.isChecked()
@@ -625,7 +618,7 @@ class SettingsDialog(QDialog):
         s.speed_step = self.speed_step.currentData()
         s.reader_width = self.reader_width.value()
         if self.follow.currentData() != s.follow_style:
-            s.follow_style, s.follow_color = self.follow.currentData(), ""
+            s.follow_style = self.follow.currentData()
         s.auto_scroll = self.auto_scroll.isChecked()
         s.bridge_mode = self.bridge_mode.currentData()
         s.global_hotkeys = self.global_keys.isChecked()

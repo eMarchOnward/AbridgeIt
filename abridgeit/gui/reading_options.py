@@ -9,10 +9,8 @@ from PySide6.QtWidgets import QColorDialog, QMenu, QPushButton
 from . import theme as th
 from .common import button
 
-# Soft highlighter colours (readable under dark text) and stronger ones for underlines.
-HIGHLIGHTS = [("Yellow", "#fbe9a6"), ("Green", "#cdeccd"), ("Blue", "#cfe3f7"), ("Pink", "#f6d3e0"),
-              ("Orange", "#fad9b5"), ("Lavender", "#e1d8f3"), ("Grey", "#e2e0db")]
-UNDERLINES = [("Jade", "#197160"), ("Blue", "#2563eb"), ("Red", "#c2410c"), ("Purple", "#7c3aed"),
+# Accent colours: the margin bar and underline take them as they are, a highlight as a pale wash of them.
+ACCENTS = [("Jade", "#197160"), ("Blue", "#2563eb"), ("Red", "#c2410c"), ("Purple", "#7c3aed"),
               ("Gold", "#b7791f"), ("Grey", "#6b7280")]
 # Those that are installed are offered.
 FONTS = [["Georgia", "Palatino Linotype", "Cambria", "Sitka Text"],                 # serif
@@ -87,19 +85,20 @@ class ReadingOptions:
                 a.setCheckable(True)
                 a.setChecked(s.bridge_style == style)
         m.addSeparator()
-        for style, label in (("underline", "Underline the spoken sentence"),
+        for style, label in (("margin", "Show the spoken sentence in the margin"),
+                             ("underline", "Underline the spoken sentence"),
                              ("highlight", "Highlight the spoken sentence"),
                              ("none", "Don't mark the spoken sentence")):
             a = m.addAction(label, lambda style=style: self._set_follow(style=style))
             a.setCheckable(True)
             a.setChecked(s.follow_style == style)
-        colours = m.addMenu("Underline colour" if s.follow_style == "underline" else "Highlight colour")
-        colours.menuAction().setVisible(s.follow_style in ("underline", "highlight"))
-        a = colours.addAction("Theme colour", lambda: self._set_follow(color=""))
+        colours = m.addMenu("Accent colour")
+        colours.setToolTip("Marks the spoken sentence, and the lines beside bridges and quotes")
+        a = colours.addAction(swatch(th.mark_color(th.get(s.theme))), "Theme accent, softened",
+                              lambda: self._set_follow(color=""))
         a.setCheckable(True)
         a.setChecked(not s.follow_color)
-        palette = HIGHLIGHTS if s.follow_style == "highlight" else UNDERLINES
-        for name, hex_ in palette:
+        for name, hex_ in ACCENTS:
             a = colours.addAction(swatch(hex_), name, lambda hex_=hex_: self._set_follow(color=hex_))
             a.setCheckable(True)
             a.setChecked(s.follow_color.lower() == hex_.lower())
@@ -155,16 +154,15 @@ class ReadingOptions:
 
     def _set_follow(self, style: str | None = None, color: str | None = None):
         s = self.settings
-        if style is not None and style != s.follow_style:
-            s.follow_style, s.follow_color = style, ""    # each style starts from the theme's colour
+        if style is not None:
+            s.follow_style = style                      # the accent colour stays: it's every style's
         if color is not None:
             s.follow_color = color
         self._restyle()
 
     def _pick_follow_color(self):
         s = self.settings
-        start = QColor(s.follow_color or (th.get(s.theme).highlight if s.follow_style == "highlight"
-                                          else th.get(s.theme).accent))
-        c = QColorDialog.getColor(start, self, "Colour for the spoken sentence")
+        start = QColor(th.mark_color(th.get(s.theme), s.follow_color))
+        c = QColorDialog.getColor(start, self, "Accent colour")
         if c.isValid():
             self._set_follow(color=c.name())

@@ -1,5 +1,6 @@
 """Export a narrated summary (or a novel's recap) as one audiobook file: an M4B with a chapter for each
-section, as the summary window plays it: Kokoro's narration, with excerpts from the audiobook itself.
+section, as the summary window plays it: the narration, with excerpts from the audiobook itself or
+spoken by the voice, as chosen there.
 
 Everything is decoded to one stream and encoded once (AAC, mono): the narration and the audiobook's
 excerpts come in different formats, and a single encode keeps the chapter times exact. Skip silences

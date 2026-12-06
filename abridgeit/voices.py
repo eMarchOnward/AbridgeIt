@@ -64,17 +64,28 @@ def set_app_profile(settings, role: str, profile: dict) -> None:
         settings.narrator_voice = {f: profile[f] for f in PROFILE_FIELDS if f in profile}
 
 
-def profile(book, settings, role: str, own_voice: bool = True) -> dict:
-    """The voice used for this book: the app's, with whatever the book overrides (unless own_voice is False)."""
+def profile(book, settings, role: str, own_voice: bool = True, book_dictionaries: bool = True) -> dict:
+    """The voice used for this book: the app's, with whatever the book overrides (unless own_voice is False),
+    and the book's own dictionaries first (unless book_dictionaries is False: the voice as it's set)."""
     base = app_profile(settings, role)
+    if hasattr(book, "sync"):
+        book.sync()                      # settings saved by another window's copy of the book
     own = (getattr(book, "voices", None) or {}).get(role) if book is not None and own_voice else None
     # a book's own voice saved before conversions existed is its own settings, not the app's conversion
     p = with_named_voice({**base, "conversion": "", **own}) if own else dict(base)
-    # the book's own pronunciation dictionary comes first, so its entries win
-    if book is not None and (book.folder / "pronunciation.txt").exists():
-        own_dict = str(book.folder / "pronunciation.txt")
-        p["dictionaries"] = [own_dict] + [d for d in p.get("dictionaries") or [] if d != own_dict]
-    return p
+    return with_book_dictionaries(book, p) if book_dictionaries else p
+
+
+def with_book_dictionaries(book, p: dict) -> dict:
+    """The profile with the book's own dictionaries first (pronounce.dictionaries), so their entries win."""
+    if book is None:
+        return p
+    from .dictionary_files import same
+    from .pronounce import dictionaries
+    own = dictionaries(book)
+    if not own:
+        return p
+    return {**p, "dictionaries": own + [d for d in p.get("dictionaries") or [] if not any(same(d, o) for o in own)]}
 
 
 def overridden(book, role: str) -> bool:

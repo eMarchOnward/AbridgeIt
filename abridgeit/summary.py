@@ -208,6 +208,21 @@ def load_terms(book: Book) -> list[dict] | None:
     return d["terms"] if d else None
 
 
+def term_at(terms: list[dict] | None, text: str, a: int, b: int) -> dict | None:
+    """The key term written at text[a:b] (a double-clicked word), or round it: "Mandate" in "the Mandate of
+    Heaven" is that term. Case aside; a plural or possessive ending is allowed. The longest such term wins."""
+    best = None
+    for t in terms or []:
+        words = re.findall(r"[^\W_]+(?:[-'’][^\W_]+)*", re.sub(r"\s*\(.*?\)", "", t.get("name", "")))
+        if not words:
+            continue
+        pattern = r"(?<![\w-])" + r"[\s-]+".join(map(re.escape, words)) + r"(?:e?s)?(?:['’]s?)?(?![\w-])"
+        for m in re.finditer(pattern, text, re.I):
+            if m.start() <= a and b <= m.end() and (best is None or len(m.group()) > best[0]):
+                best = (len(m.group()), t)
+    return best[1] if best else None
+
+
 def has_full(book: Book) -> bool:
     return (folder(book) / "summary.json").exists()
 

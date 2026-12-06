@@ -56,6 +56,9 @@ def create_engine(parent=None) -> "SegmentEngine":
         return engine
 
 
+LOAD_WAIT = 10.0      # seconds a file may take to open (a drive waking up) before it's reported
+
+
 class SegmentEngine(QObject):
     tick = Signal(float, float, int, float)   # virtual pos, virtual total, file index, file time
     playing_changed = Signal(bool)
@@ -166,6 +169,10 @@ class SegmentEngine(QObject):
         if self.gap_next is not None:          # paused during a bridge pause: go straight on
             self._end_gap()
             return
+        if self.open_path is None:             # its file didn't open (a drive asleep, say): try again
+            seg = self.segments[self.index]
+            self._go(self.index, seg.start if self.pending_seek is None else self.pending_seek)
+            return
         if self.position() >= self.total - 0.05:
             self.seek(0)
         if self.pending_seek is None:
@@ -179,6 +186,12 @@ class SegmentEngine(QObject):
 
     def toggle(self):
         self.pause() if (self.playing or self.want_play) else self.play()
+
+    def _load_failed(self):
+        """The file didn't open: paused, and Play opens it again (the place it was going to stays)."""
+        self.open_path = None
+        self.want_play = False
+        self.playing_changed.emit(False)
 
     def position(self) -> float:
         """Current position on the virtual timeline."""
@@ -348,6 +361,7 @@ class MpvEngine(SegmentEngine):
             self.m.loadfile(str(path), "replace", start=f"{file_time:.3f}")
         except Exception as exc:
             self._loading = None
+            self._load_failed()
             self.error.emit(f"Can't play {path.name}: {exc}")
 
     def _b_close(self):
@@ -442,10 +456,11 @@ class MpvEngine(SegmentEngine):
             if path == self._loading and tp is not None:
                 self._loading = None
                 self._media_loaded()
-            elif self.m.idle_active and time.monotonic() - self._load_started > 2.0:
+            elif self.m.idle_active and time.monotonic() - self._load_started > LOAD_WAIT:
                 name = Path(self._loading).name
                 self._loading = None
-                self.error.emit(f"Can't play {name}")
+                self._load_failed()
+                self.error.emit(f"Can't play {name}: press Play to try again")
             return
         # With keep-open, mpv pauses itself at the end of a file instead of moving on.
         if self.want_play and self.gap_next is None and self.segments and self.m.eof_reached:
@@ -506,6 +521,7 @@ class QtEngine(SegmentEngine):
         elif status == S.EndOfMedia and self.want_play:
             self._advance()
         elif status == S.InvalidMedia and self.loaded_file is not None:
+            self._load_failed()
             self.error.emit(f"Can't play {self.files[self.loaded_file].name}")
 
 

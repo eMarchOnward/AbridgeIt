@@ -110,7 +110,8 @@ is American Adam at 0.95× with 0.25 s sentence and 0.10 s clause pauses.</p>
 <tr><th>Voices → Kokoro &amp; dictionaries</th><td>The Kokoro model and voices files (by default
 <code>kokoro-v1.0.onnx</code> and <code>voices-v1.0.bin</code> in AbridgeIt's <code>models</code> folder),
 the ONNX Runtime <b>Provider</b> (<i>Default</i> is the CPU; GPU providers appear only with a GPU build of
-ONNX Runtime, such as <code>onnxruntime-directml</code>), and the <b>dictionaries folder</b>.</td></tr>
+ONNX Runtime, such as <code>onnxruntime-directml</code>). Dictionaries are kept in the library's
+<code>_dictionaries</code> folder, so they move with the library.</td></tr>
 <tr><th>Accounts</th><td>The Google API key, kept in Windows Credential Manager, with <b>Test</b>.</td></tr>
 </table>
 <p>AbridgeIt keeps <code>settings.json</code>, <code>voices.json</code> (named voices) and
@@ -123,14 +124,17 @@ plain text file (UTF-8), one entry per line:</p>
 # Anything after a # is a comment
 Archaeopteryx = /ˌɑɹkiˈɑptəɹɪks/    # exact phonemes
 Nguyen = win                        # sounds-like respelling
-Kimeu = /kɪˈmeɪu/ | ki MAY oo       # both: phonemes, and a respelling for Edge and Gemini
+Ashoka = /əˈʃoʊkə/ | uh SHOH kuh    # phonemes; Edge and Gemini say it their own way
+Kimeu = /kɪˈmeɪu/ |! ki MAY oo      # phonemes, and Edge and Gemini say the respelling
 </pre>
 <ul>
 <li><b><code>word = /phonemes/</code></b> gives the exact sounds, between slashes.</li>
 <li><b><code>word = respelling</code></b> replaces the word with text that sounds right: often easiest, and
 it works with every voice.</li>
-<li><b><code>word = /phonemes/ | respelling</code></b> has both: voices that take phonemes use them, the
-others the respelling.</li>
+<li><b><code>word = /phonemes/ | respelling</code></b> has both: voices that take phonemes use them. Edge
+and Gemini can't, and they say the word their own way, which for names they know is usually better than a
+respelling. With <b><code>|!</code></b> before it (ticked in <b>Review…</b> and <b>Pronunciations…</b>) they say
+the respelling instead: for the words they get wrong.</li>
 <li>Matching ignores case and is whole-word only (<code>cat</code> doesn't change <i>category</i>). Entries
 can be phrases, and longer ones win over shorter ones.</li>
 </ul>
@@ -138,8 +142,8 @@ can be phrases, and longer ones win over shorter ones.</li>
 <table>
 <tr><th>Kokoro</th><td>Phoneme entries and respellings.</td></tr>
 <tr><th>Google Chirp 3 HD</th><td>Phoneme entries (sent as IPA) and respellings.</td></tr>
-<tr><th>Microsoft Edge, Gemini TTS</th><td>Respellings only: a phoneme entry is used only if it has a
-respelling after a bar.</td></tr>
+<tr><th>Microsoft Edge, Gemini TTS</th><td>Respellings only: a phoneme entry is used only if its
+respelling is marked (<code>|!</code>); otherwise the voice says the word its own way.</td></tr>
 </table>
 <p>Phonemes are kept in standard IPA. Entries copied from Kokoro's <b>Show phonemes</b> use Misaki's
 shorthand (<code>A</code> for the "ay" in say, <code>I</code> for "eye", <code>O</code> for "oh"…); they
@@ -148,25 +152,24 @@ still work everywhere, but right-click a dictionary → <b>Convert Phonemes to S
 <h3>Which dictionaries are used</h3>
 <p>The narrator and the bridges each have a list of dictionaries, in order of priority (Settings → Voices),
 and a book can have its own (Book settings → Voices). A word's entry in the dictionary nearest the top wins.
-A book's <code>pronunciation.txt</code> (from <b>Pronunciations…</b> on the book page) always comes first. The
-<b>Dictionaries</b> window marks the ones in use: N1, N2… the narrator's, B1, B2… the bridges'.</p>
+A book's own dictionaries (Book settings → Voices → <b>This book's dictionaries</b>) come first in both its
+voices. They're in the dictionaries folder like the rest, so any book can use them. <b>Pronunciations…</b> on the
+book page saves the words you keep to one: a new dictionary named for the book (“Title - Author”) or one you
+have, which becomes the book's first. The <b>Dictionaries</b> window lists what uses each one.</p>
 <h3>Making a dictionary</h3>
 <p>In the <b>Dictionaries</b> window (Settings → Voices → Kokoro &amp; dictionaries, or <b>Dictionaries…</b>
 by a voice's dictionaries):</p>
 <ol>
 <li><b>New…</b> makes a dictionary in the dictionaries folder. Double-click one to open it in your text
 editor.</li>
-<li>Under <b>Build an entry</b>, type the <b>Word</b> as written and how it <b>Sounds like</b>, for example
-<code>fanner uh ZOH ik</code>, with the stressed part in CAPITALS. <b>Voice</b> is the voice to try it
-with. A <b>Test with</b> sentence that uses the word helps: words sound different in context.</li>
-<li><b>▶ Before</b> plays how it's said now, <b>▶ After</b> with the entry.</li>
-<li>If a respelling can't get it right, <b>Get Phonemes</b> turns it (or the word) into exact phonemes to
-edit in the Entry line: change a symbol from the table below, or move the stress mark <code>ˈ</code>.</li>
-<li><b>Add to Dictionary</b> adds it to the dictionary selected (asking before replacing an entry), or
-<b>Copy</b> it.</li>
+<li><b>Add Words…</b> adds words to the one selected (below).</li>
+<li><b>Review…</b> lists the selected dictionary's words, all ticked. Select one and play it <b>With it</b>
+(its entry) or <b>Without it</b>, or <b>Play all</b>; <b>Voice</b> plays them with the voice as it's set or any
+named voice, to hear which says them best. Edit an entry in the list, untick the words to take out, and
+<b>Save</b>.</li>
 </ol>
 <h3>Checking a word list</h3>
-<p><b>New from Word List…</b> (a new dictionary) or <b>Add Words…</b> (to the one selected): paste words,
+<p><b>Add Words…</b> (to the dictionary selected; make one with <b>New…</b> first): paste words,
 one per line or separated by commas, or <b>Load File…</b>, and <b>Start</b>. Each word is played as it comes
 up. If it sounds right, <b>Skip</b> (Alt+S). If not, type how it should sound in <b>Sounds like</b> and press
 Enter to hear it, then <b>✓ Accept</b> (Alt+A): it's saved straight away. <b>◀ Back</b> returns to the
@@ -177,7 +180,7 @@ of each word that's actually used, so it sounds exactly like the old ones used t
 in their place (in the voices and books that use the same ones in the same order), then to move the old ones
 to the Recycle Bin if nothing uses them any more.</p>
 <h3>Editing a dictionary</h3>
-<p><b>Edit</b> goes through a dictionary's entries, each played as it comes up. <b>Find a word</b> (Ctrl+F)
+<p><b>Edit…</b> goes through a dictionary's entries, each played as it comes up. <b>Find a word</b> (Ctrl+F)
 jumps to one. <b>▶ Play Entry</b> plays it as shown, <b>▶ Without Entry</b> without the dictionary.
 <b>✓ Accept</b> saves a change, <b>Skip</b> leaves it, <b>Remove</b> takes the word out (◀ Back and Accept
 put it back).</p>

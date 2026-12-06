@@ -57,15 +57,26 @@ class WordPopup(QFrame):
         self.book = self.settings = None
         self.lookup = None
         self.word = ""
+        self.term: dict | None = None             # the summary's key term clicked on, if it's one
         self.expanded = False
         self.status = ""
         self.differs: dict[str, bool] = {}       # ipa -> the guide changes the voice's sounds
 
     # ------------------------------------------------------------ showing
-    def show_word(self, book: Book, settings, word: str, at: QPoint):
+    def show_word(self, book: Book, settings, word: str, at: QPoint, context: tuple[str, int, int] | None = None):
+        """context: the paragraph the word was clicked in, and where in it (start, end): a key term of the book's
+        summary written there comes first, with its meaning in this book."""
         self.book, self.settings, self.word = book, settings, word
         self.expanded, self.status, self.differs = False, "", {}
         self.lookup = None
+        self.term = None
+        if book is not None:
+            from .. import summary as sm
+            try:
+                text, a, b = context or (word, 0, len(word))
+                self.term = sm.term_at(sm.load_terms(book), text, a, b)
+            except Exception:  # noqa: BLE001 - no summary (or an unreadable one): the dictionary alone
+                self.term = None
         if dictionary.available():
             try:
                 if self._dict is None:
@@ -110,6 +121,10 @@ class WordPopup(QFrame):
             html.append("<p>" + "<br>".join(say) + "</p>")
         if self.status:
             html.append(f"<p class='m'>{escape(self.status)}</p>")
+        if self.term:                                  # the book's own sense first
+            html.append(f"<div style='background: {t.selection}; border-radius: 6px; padding: 6px 8px; margin: 4px 0 10px 0'>"
+                        f"<span class='m' style='font-size: 8pt'>KEY TERM IN THIS BOOK</span><br>"
+                        f"<b>{escape(self.term.get('name', ''))}</b>: {escape(self.term.get('def', ''))}</div>")
         # definitions
         if not dictionary.available():
             html.append("<p>No dictionary yet. <b>Settings → General → Dictionary</b> downloads English "
@@ -161,8 +176,9 @@ class WordPopup(QFrame):
         elif kind == "say":
             self._say(word, arg or None)
         elif kind == "save":
-            pronounce.save(self.book, word, arg)
-            self.status = (f"Saved: this book's voices now say “{word}” as /{arg}/. Chapters narrated "
+            target = pronounce.book_dictionary(self.book, self.settings)
+            pronounce.save(self.book, word, arg, path=str(target))
+            self.status = (f"Saved to {target.name}: this book's voices now say “{word}” as /{arg}/. Chapters narrated "
                            "before re-speak just the sentences with it next time they're narrated.")
             self._render()
         elif kind == "remove":

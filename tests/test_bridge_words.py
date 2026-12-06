@@ -108,3 +108,50 @@ def test_contractions_are_whole_words():
     assert "isn't" in words and "I'll" in words and "we've" in words and "O'Brien" in words
     assert not {"isn", "ll", "ve", "Brien"} & set(words)
     assert "dogs" in words
+
+
+def test_a_syllable_respelling_reaches_the_voice_as_one_lower_case_word():
+    from abridgeit.speech.dictionary import Pronouncer, said_respelling
+    # Edge read "uh SHOH kuh" as "This is Joe H. Koo": capitals sound like abbreviations
+    p = Pronouncer({"dalrymple": "/dælˈrɪmpəl/ |! dal RIM pul", "ashoka": "/əˈʃoʊkə/ |! uh SHOH kuh",
+                    "nguyen": "win"}, mode="respell")
+    assert p.respell("Dalrymple wrote of ashoka and Nguyen.") == "Dal-rim-pul wrote of uh-shoh-kuh and win."
+    assert said_respelling("New York") == "New York"                     # no stressed syllable: as written
+    assert said_respelling("win", "Nguyen") == "win"
+
+
+def test_sentences_said_with_an_old_respelling_are_spoken_again_only_by_voices_that_read_it(tmp_path):
+    from abridgeit.narration import _lexicon, _sentence_id
+    d = tmp_path / "d.txt"
+    d.write_text("Ashoka = /əˈʃoʊkə/ | uh SHOH kuh\nNguyen = win\n", encoding="utf-8")
+    profile = {"dictionaries": [str(d)]}
+    text = "Ashoka met Nguyen."
+    kokoro, edge = _lexicon(profile, "onnx"), _lexicon(profile, "edge")
+    assert _sentence_id("k", text, kokoro) == _sentence_id("k", text, _lexicon(profile))   # Kokoro: as before
+    assert _sentence_id("k", text, edge) != _sentence_id("k", text, kokoro)
+    assert _sentence_id("k", "Nguyen alone.", edge) == _sentence_id("k", "Nguyen alone.", kokoro)
+
+
+def test_edge_says_words_its_own_way_unless_the_respelling_is_marked(tmp_path):
+    """Edge knows most names better than any respelling: an entry's respelling reaches it only when it's marked
+    ('|!'). Kokoro and Chirp follow the IPA either way; a respelling alone is for every voice."""
+    from abridgeit import pronounce
+    from abridgeit.narration import _lexicon, _sentence_id
+    from abridgeit.speech.dictionary import Pronouncer, coverage, respelling_marked
+    entries = {"ashoka": "/əˈʃoʊkə/ | uh SHOH kuh", "kadphises": "/kædˈfaɪsiːz/ |! kad FIGH seez", "nguyen": "win"}
+    edge = Pronouncer(entries, mode="respell")
+    assert edge.respell("Ashoka, Kadphises and Nguyen.") == "Ashoka, Kad-figh-seez and win."
+    kokoro = Pronouncer(entries)
+    assert {w for _t, w in kokoro.split("Ashoka and Kadphises.") if w} == {"Ashoka", "Kadphises"}
+    assert respelling_marked(entries["kadphises"]) and not respelling_marked(entries["ashoka"])
+    assert pronounce.entry("Kadphises", "kædˈfaɪsiːz", "kad FIGH seez", True) == "Kadphises = /kædˈfaɪsiːz/ |! kad FIGH seez"
+    assert pronounce.entry("Ashoka", "əˈʃoʊkə", "uh SHOH kuh") == "Ashoka = /əˈʃoʊkə/ | uh SHOH kuh"
+
+    d = tmp_path / "d.txt"
+    d.write_text("".join(f"{w} = {v}\n" for w, v in entries.items()), encoding="utf-8")
+    assert coverage(str(d))["marked"] == 1
+    profile = {"dictionaries": [str(d)]}
+    plain = _sentence_id("k", "Ashoka ruled.", ({}, None))
+    assert _sentence_id("k", "Ashoka ruled.", _lexicon(profile, "edge")) == plain       # Edge: as if no entry
+    assert _sentence_id("k", "Ashoka ruled.", _lexicon(profile, "onnx")) != plain
+    assert _sentence_id("k", "Kadphises ruled.", _lexicon(profile, "edge")) != _sentence_id("k", "Kadphises ruled.", ({}, None))

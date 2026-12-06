@@ -345,6 +345,7 @@ class BookSettingsDialog(QDialog):
             lay.addWidget(note(missing))
             return w
         settings = Settings.load()
+        lay.addLayout(self._dictionaries_row(settings))
         inner = QTabWidget()
         # the narrator voice reads the book (if it has no audiobook) and its summary; the bridge voice, the
         # bridges of abridged chapters. What the book uses comes first.
@@ -368,8 +369,9 @@ class BookSettingsDialog(QDialog):
             pl.addWidget(note(f"{what} The app's voice: {app_voice} (Settings → Voices → "
                               f"{voices.TABS[role]})."))
             pl.addWidget(own)
-            editor = VoiceEditor(settings, role, voices.profile(self.book, settings, role))
+            editor = VoiceEditor(settings, role, voices.profile(self.book, settings, role, book_dictionaries=False))
             editor.where = lambda own=own: self.book.folder if own.isChecked() else "app"
+            editor.book = self.book
             # changing anything makes it this book's own voice; unticking goes back to the app's
             editor.edited.connect(lambda own=own: own.setChecked(True))
             own.toggled.connect(lambda on, e=editor, own=own, role=role: on or self._app_voice(e, own, role))
@@ -380,10 +382,55 @@ class BookSettingsDialog(QDialog):
         lay.addWidget(inner)
         return w
 
+    def _dictionaries_row(self, settings) -> QHBoxLayout:
+        """This book's own dictionaries: first in both its voices; the first is where its fixes go."""
+        self.book_dicts = list(self.book.dictionaries)
+        self.dicts_label = QLabel()
+        self.dicts_label.setWordWrap(True)
+        self.dicts_label.setToolTip("Dictionaries in your dictionaries folder that this book's voices use ahead of "
+                                    "their others (the first first). Pronunciations… saves its words to the first. "
+                                    "Any other book can use them too.")
+        choose = button("Choose…", tip="Choose this book's dictionaries and their order, and review them")
+        choose.clicked.connect(lambda: self._choose_book_dicts(settings))
+        row = QHBoxLayout()
+        row.addWidget(self.dicts_label, 1)
+        row.addWidget(choose)
+        self._show_book_dicts()
+        return row
+
+    def _show_book_dicts(self):
+        from pathlib import Path as _P
+        names = [_P(d).stem for d in self.book_dicts]
+        self.dicts_label.setText("<b>This book's dictionaries</b> (used ahead of the voices' own): "
+                                 + (", ".join(names) if names else "none yet. Pronunciations… makes one."))
+
+    def _choose_book_dicts(self, settings):
+        from .. import dictionary_files as df
+        from .dictpicker import DictionaryPickerDialog
+
+        def review(path, chosen):
+            from .pronunciation_dialog import PronunciationDialog
+            role = "bridge" if self.book.audio_files else "narrator"
+            editor = self.voice_editors.get(role)
+            own = self.voice_own.get(role)
+            profile = editor.profile() if editor is not None else None
+            PronunciationDialog(self.book, settings, dialog, dictionary=path, role=role, profile=profile,
+                                custom=bool(own and own.isChecked())).exec()
+
+        dialog = DictionaryPickerDialog(
+            self, df.files(settings), self.book_dicts, review=review,
+            intro="Tick the dictionaries this book uses ahead of its voices' own, and put them in order: where a "
+                  "word is in more than one, the one nearest the top wins. Pronunciations… adds words to the "
+                  "first. Review… plays a dictionary's words with any voice.")
+        dialog.setWindowTitle(f"{self.book.display_title}: dictionaries")
+        if dialog.exec():
+            self.book_dicts = dialog.chosen()
+            self._show_book_dicts()
+
     def _app_voice(self, editor, own, role: str):
         from .. import voices
         editor.blockSignals(True)          # filling it in isn't an edit
-        editor.set_profile(voices.profile(self.book, Settings.load(), role, own_voice=False))
+        editor.set_profile(voices.profile(self.book, Settings.load(), role, own_voice=False, book_dictionaries=False))
         editor.blockSignals(False)
         own.setChecked(False)
 
@@ -480,6 +527,8 @@ class BookSettingsDialog(QDialog):
         b.default_keep = 0 if v == 0 else max(10, v)
         b.instructions = self.instructions.toPlainText().strip()
         b.for_listening = self.listening.isChecked()
+        if hasattr(self, "book_dicts"):
+            b.dictionaries = list(self.book_dicts)
         for role, editor in self.voice_editors.items():
             if self.voice_own[role].isChecked():
                 b.voices[role] = editor.profile()
@@ -1390,6 +1439,22 @@ class BookView(QWidget):
         store = self.book.store
         todo = [c for c in self.chapters if not (store.chapter_dir(c) / "alignment.json").exists()
                 and not store.no_audio(c)]
+        parts = self._audio_parts() if self.book.audio_files else []
+        better = [c for c in self.chapters if c not in todo and not store.no_audio(c)
+                  and pipeline.found_better(self.book, c, parts)]
+        if better and not self.thread:
+            names = "\n".join(f"  {c.title}" for c in better[:12]) + ("\n  …" if len(better) > 12 else "")
+            answer = QMessageBox.question(
+                self, "Match again",
+                f"{len(better)} chapter(s) were matched to less of the audio than the audiobook's chapter list gives "
+                f"them (for example a chapter it splits into Part One and Part Two):\n\n{names}\n\n"
+                "Match them again too? Their old timing goes to the Recycle Bin.",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+            if answer == QMessageBox.Cancel:
+                return
+            if answer == QMessageBox.Yes:
+                trash([store.chapter_dir(c) / "alignment.json" for c in better])
+                todo = [c for c in self.chapters if c in todo or c in better]
         if not todo:
             store.set_matched_all()
             self.status.setText("Every chapter is already matched to the audio.")
@@ -1406,7 +1471,7 @@ class BookView(QWidget):
 
     def fix_pronunciations(self, chapters: list | None = None):
         """The words the voice would guess at (bridges, chapter text or summary): the AI's fixes, checked, into
-        pronunciation.txt. chapters: the ones to look in (else all)."""
+        one of the dictionaries (Save to). chapters: the ones to look in (else all)."""
         if not self.book or self.thread:
             return
         from .. import bridge_words, voices
