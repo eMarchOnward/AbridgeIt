@@ -90,6 +90,7 @@ class Settings:
     settings_version: int = 2
     main_geometry: str = ""         # the library window's size and place (Qt geometry, base64)
     summary_geometry: str = ""      # the summary window's
+    notes_geometry: str = ""        # the Notes window's
     player_geometry: str = ""       # the player window's size and place (Qt geometry, base64)
     voices_geometry: str = ""       # the Named voices window's
     dictionaries_geometry: str = "" # the Dictionaries window's

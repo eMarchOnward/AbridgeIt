@@ -8,19 +8,19 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QTextCursor
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog,
                                QSizePolicy, QSlider, QSplitter, QTextBrowser, QTextEdit, QVBoxLayout, QWidget)
 
 from .. import bridge_audio, recap, skipsilence, summary as sm, summary_audio as sa, summary_doc as sd, voices
-from .. import summary_export
+from .. import booknotes as bn, summary_export
 from ..audiotools import Stopped
 from ..library import Book
 from ..settings import Settings
 from ..summary_style import STYLES
 from ..textprep import plain
-from . import theme as th
+from . import note_marks, theme as th
 from .common import WindowMemory, button, icon
 from .find_bar import Findable, FindBar, fold
 from .margin_pill import MarginPill, side_line, span_extent
@@ -550,6 +550,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
     narrate_requested = Signal(object, object)   # Book, the items to speak (None: all of a nonfiction summary)
     stop_requested = Signal()
     brief_requested = Signal(object, object)     # Book, the options its full summary was made with
+    notes_requested = Signal(object, str)        # Book, a note to show ("": the first)
 
     def __init__(self, settings: Settings):
         super().__init__()
@@ -588,7 +589,8 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         self.menu.addAction("Make it again…", lambda: self.redo_requested.emit(self.book))
         self.renarrate = self.menu.addAction("Narrate again…", self._narrate)
         self.unnarrate = self.menu.addAction("Delete narration…", self._delete_speech)
-        self.menu.addAction("Export…", self._export)
+        self.menu.addAction("Export as Markdown…", self._export)
+        self.menu.addAction("Copy as Markdown", self._copy_markdown)
         self.menu.addAction("Export as EPUB…", self._export_epub)
         self.menu.addAction("Export as audiobook…", self._export_audio)
         self.menu.addSeparator()
@@ -629,6 +631,9 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         self.find_btn = button("", tip="Find on this page (Ctrl+F)")
         self.find_btn.clicked.connect(lambda: self.find.toggle())
         bl.addWidget(self.find_btn, 0, Qt.AlignTop)
+        self.notes_btn = button("", tip="This book's notes (select words, right-click → Add to notes)")
+        self.notes_btn.clicked.connect(lambda: self.book and self.notes_requested.emit(self.book, ""))
+        bl.addWidget(self.notes_btn, 0, Qt.AlignTop)
         bl.addWidget(self._view_button(), 0, Qt.AlignTop)
         bl.addWidget(more, 0, Qt.AlignTop)
 
@@ -643,6 +648,12 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         self.page = SummaryPage()
         self.page.anchorClicked.connect(self._link)
         self.page.word_lookup.connect(self._lookup_word)
+        self.page.can_note = True
+        self.page.note_add.connect(self._add_note)
+        self.page.note_open.connect(lambda nid: self.book and self.notes_requested.emit(self.book, nid))
+        self.page.note_delete.connect(self._delete_note)
+        QShortcut(QKeySequence("Ctrl+Shift+N"), self, self.page.add_note)
+        note_marks.hub().changed.connect(lambda b: note_marks.same(b, self.book) and self._mark_notes())
         self.word_popup = None
         self._resume_after_popup = False
         self.page.verticalScrollBar().valueChanged.connect(self._scrolled)
@@ -994,9 +1005,11 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             if bullets:
                 out.append("</ul>")
         out.append("</body></html>")
+        self.page.note_color = th.mark_color(t, self.settings.follow_color)
         self.page.setHtml("".join(out))
         self._find_items()
         self._mark_item(glide=False)
+        self._mark_notes()
 
     def _excerpt(self, out: list, k: int, x: dict, p: str, small: str, size: int, t, here: str):
         on = self._shown == (k, True)
@@ -1224,7 +1237,8 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         been scrolled by hand."""
         if not self.page.span or not (force or (self.settings.auto_scroll and not self.page.finding)):
             return
-        if not force and time.time() - self.page.last_manual_scroll < MANUAL_SCROLL_HOLD:
+        if not force and (time.time() - self.page.last_manual_scroll < MANUAL_SCROLL_HOLD
+                          or self.page.textCursor().hasSelection()):      # words picked out stay put
             return
         cur = QTextCursor(self.page.document())
         cur.setPosition(self.page.span[0])
@@ -1456,6 +1470,8 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         self.play_btn.setIconSize(QSize(20, 20))
         self.find_btn.setIcon(icon("search", t.text, 18))
         self.find_btn.setIconSize(QSize(18, 18))
+        self.notes_btn.setIcon(icon("notes", t.text, 18))
+        self.notes_btn.setIconSize(QSize(18, 18))
         unit = ("section" if self.fiction else "concept") if self.track else "excerpt"
         for b, kind, tip in ((self.prev_btn, "prev", f"Previous {unit}"),
                              (self.back_btn, "back", f"Back {self.settings.jump_back}s (←)"),
@@ -1541,10 +1557,93 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         if path:
             try:
                 with open(path, "w", encoding="utf-8") as f:
-                    f.write(sd.markdown(self.book, self.doc, ("in brief" if self.brief else "a summary of its ideas") if not self.fiction else
-                                        "the whole book" if self.whole else "the story so far"))
+                    f.write(self._markdown())
             except OSError as exc:
                 QMessageBox.warning(self, "Export", str(exc))
+
+    def _markdown(self) -> str:
+        """What's shown (summary, brief, recap or story so far), as Markdown."""
+        return sd.markdown(self.book, self.doc, ("in brief" if self.brief else "a summary of its ideas") if not self.fiction
+                           else "the whole book" if self.whole else "the story so far")
+
+    def _copy_markdown(self):
+        QApplication.clipboard().setText(self._markdown())
+        self.what.setText(f"Copied the {self._what().lower()} as Markdown")
+
+    # ------------------------------------------------------------ notes
+    def _quote_at(self, pos: int) -> int | None:
+        """The quote (its number in self.excerpts) a position of the page is in."""
+        table = QTextCursor(self.page.document())
+        table.setPosition(pos)
+        t = table.currentTable()
+        if t is None:
+            return None
+        block = self.page.document().findBlock(t.firstPosition())
+        while block.isValid() and block.position() <= t.lastPosition():
+            it = block.begin()
+            while not it.atEnd():
+                for name in it.fragment().charFormat().anchorNames():
+                    if re.fullmatch(r"x\d+", name):
+                        return int(name[1:])
+                it += 1
+            block = block.next()
+        return None
+
+    def _add_note(self):
+        """Add the selected words to the book's notes: a quote's are the book's own words (and found in the book
+        too); the rest is the summary's writing."""
+        parts = self.page.selection_parts()
+        if not parts or not self.book:
+            return
+        a, b, text, before, after, context = parts
+        k = self._quote_at(a)
+        if k is not None and 0 <= k < len(self.excerpts):
+            x = self.excerpts[k]
+            where = {"in": "book", "chapter": x["chapter"], "first": x["first"], "last": x["last"],
+                     "from": "summary"}
+        else:
+            where = {"in": "summary", "doc": self._what()}
+        bn.add(self.book, bn.new(text, before, after, context, where))
+        self.page.clear_selection()
+        self.what.setText(f"Added to notes · {bn.count(self.book)} in this book")
+        note_marks.changed(self.book)
+
+    def _delete_note(self, note_id: str):
+        note = next((n for n in bn.load(self.book) if n["id"] == note_id), None) if self.book else None
+        if note is None:
+            return
+        if QMessageBox.question(self, "Delete note", f"Delete the note on “{note['text'][:80]}”?",
+                                QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        bn.delete(self.book, note_id)
+        note_marks.changed(self.book)
+
+    def show_note(self, note_id: str):
+        """Bring a note's passage into view (and pick it out, so it's plain which)."""
+        hit = next((n for n in self.page.noted if n[2] == note_id), None)
+        if hit is None:
+            self.what.setText("That note's words aren't on this page")
+            return
+        cur = QTextCursor(self.page.document())
+        cur.setPosition(hit[0])
+        cur.setPosition(hit[1], QTextCursor.KeepAnchor)
+        self.page.setTextCursor(cur)
+        sb = self.page.verticalScrollBar()
+        sb.setValue(int(sb.value() + self.page.cursorRect(cur).top() - self.page.viewport().height() * .3))
+        self.page._by_hand()
+
+    def _mark_notes(self):
+        """A faint line under the passages on the page that have notes taken from the summary."""
+        p = self.page
+        p.noted = []
+        if self.book and self.data:
+            for n in bn.load(self.book):
+                w = n.get("where") or {}
+                if w.get("in") == "summary" or w.get("from") == "summary":
+                    at = note_marks.locate(p.document(), n)
+                    if at is not None:
+                        p.noted.append((*at, n["id"], note_marks.tip(n)))
+        p.viewport().update()
 
     def _what(self) -> str:
         """What's shown, as a name: Summary, Brief, Recap or Story so far."""

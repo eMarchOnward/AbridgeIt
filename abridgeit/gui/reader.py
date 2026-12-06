@@ -350,7 +350,7 @@ class ReaderView(Findable):
             sel.append(s)
         self.setExtraSelections(sel)
         self.viewport().update()                  # the underline is painted in paintEvent
-        if span and scroll_to and self.auto_scroll and not self.finding and time.time() - self.last_manual_scroll > MANUAL_SCROLL_HOLD:
+        if span and scroll_to and self.auto_scroll and not self.finding and not self.textCursor().hasSelection()                 and time.time() - self.last_manual_scroll > MANUAL_SCROLL_HOLD:
             self._scroll_into_view(span)
 
     def _place_pill(self, glide: bool = True):

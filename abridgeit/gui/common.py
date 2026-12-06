@@ -203,6 +203,15 @@ def icon(kind: str, color: str, size: int = 22):
         for x, y in ((.92, .5), (.5, .92), (.08, .5), (.5, .08)):
             path.quadTo(s * .5, s * .5, s * x, s * y)
         p.drawPath(path)
+    elif kind == "notes":
+        # a page of notes: an outlined sheet with a few lines of writing
+        pen = QPen(c, s * .08)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(s * .22, s * .13, s * .56, s * .74), s * .08, s * .08)
+        for y, x1 in ((.36, .66), (.50, .66), (.64, .54)):
+            p.drawLine(QPointF(s * .34, s * y), QPointF(s * x1, s * y))
     elif kind == "pause":
         p.drawRoundedRect(QRectF(s * .25, s * .2, s * .17, s * .6), 1.5, 1.5)
         p.drawRoundedRect(QRectF(s * .58, s * .2, s * .17, s * .6), 1.5, 1.5)

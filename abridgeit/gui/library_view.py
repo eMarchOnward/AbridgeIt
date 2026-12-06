@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel
                                QSizePolicy,
                                QVBoxLayout, QWidget)
 
-from .. import covers, summary
+from .. import booknotes, covers, summary
 from ..library import Book, title_key
 from . import theme as th
 from .common import button, dropped_paths, icon, restyle
@@ -25,6 +25,7 @@ class BookCard(QFrame):
     menu_requested = Signal(object, object) # Book, global QPoint
     play_requested = Signal(object)         # Book: resume reading and listening
     summary_requested = Signal(object)      # Book: open its summary
+    notes_requested = Signal(object)        # Book: open its notes
     match_requested = Signal(object)        # Book: find every chapter in the audio
 
     def __init__(self, book: Book):
@@ -118,7 +119,29 @@ class BookCard(QFrame):
             s.setToolTip("Open the recap" if self.book.genre == "fiction" else "Open the summary of this book's ideas")
             s.clicked.connect(lambda: self.summary_requested.emit(self.book))
             row.addWidget(s, 0, Qt.AlignVCenter)
+        self.notes_btn = button("")
+        self.notes_btn.setIconSize(QSize(22, 22))
+        self.notes_btn.setCursor(Qt.PointingHandCursor)
+        self.notes_btn.clicked.connect(lambda: self.notes_requested.emit(self.book))
+        row.addWidget(self.notes_btn, 0, Qt.AlignVCenter)
+        self.refresh_notes()
         row.addWidget(play, 0, Qt.AlignVCenter)
+
+    def refresh_notes(self):
+        """The notes button, shown when the book has notes."""
+        try:
+            n = booknotes.count(self.book)
+        except OSError:
+            n = 0
+        self.notes_btn.setVisible(n > 0)
+        if n:
+            t = th.current()
+            self.notes_btn.setIcon(icon("notes", t.accent, 22))
+            self.notes_btn.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: 2px solid {t.accent}; border-radius: 24px; "
+                f"min-width: 44px; max-width: 44px; min-height: 44px; max-height: 44px; padding: 0; }} "
+                f"QPushButton:hover {{ background: {t.hover}; }}")
+            self.notes_btn.setToolTip(f"Open the notes: {n} note{'' if n == 1 else 's'}")
 
     def _cover(self) -> QLabel:
         """The book's cover thumbnail, or a plain tile with its first letter."""
@@ -223,6 +246,7 @@ class LibraryView(QWidget):
     play_book = Signal(object)
     match_book = Signal(object)
     open_summary = Signal(object)
+    open_notes = Signal(object)
 
     sort_changed = Signal(str)
     show_archived_changed = Signal(bool)
@@ -235,6 +259,8 @@ class LibraryView(QWidget):
         self.cards: list[BookCard] = []
 
         # search and sort
+        from .note_marks import hub
+        hub().changed.connect(self._notes_changed)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search titles and authors…  (Ctrl+F)")
         self.search.setClearButtonEnabled(True)
@@ -315,12 +341,18 @@ class LibraryView(QWidget):
             card.play_requested.connect(self.play_book)
             card.match_requested.connect(self.match_book)
             card.summary_requested.connect(self.open_summary)
+            card.notes_requested.connect(self.open_notes)
             try:
                 card.played = book.store.last_played()
             except OSError:
                 card.played = 0.0
             self.cards.append(card)
         self._apply()
+
+    def _notes_changed(self, book):
+        for card in self.cards:
+            if card.book.folder == book.folder:
+                card.refresh_notes()
 
     def touched(self, book: Book):
         """The book was just read or played: its card takes its new place when sorted by Recently played."""

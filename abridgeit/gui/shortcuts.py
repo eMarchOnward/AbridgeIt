@@ -45,6 +45,9 @@ def _sections(settings) -> list[tuple[str, list[tuple[str, str]]]]:
             ("Ctrl++ / Ctrl+-", "Larger / smaller text (also in Aa, with the font)"),
             ("Esc or click elsewhere", "Close the word's entry"),
             ("Ctrl+F, F3 / Shift+F3", "Find in the chapter, next / previous match; Esc closes"),
+            ("Select words, right-click", "Search Google for them, or Add to notes (also in the summary)"),
+            ("Ctrl+Shift+N", "Add the selected words to the book's notes"),
+            ("Right-click a noted passage", "Open or delete its note (hover for its comment)"),
         ]),
         (f"Player: pinned on top ({mod} set in Settings → Playback)", pinned),
         ("Summary", [

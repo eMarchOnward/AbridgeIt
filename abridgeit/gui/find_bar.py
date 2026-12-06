@@ -5,9 +5,11 @@ import time
 import unicodedata
 from typing import Callable
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QKeySequence, QShortcut, QTextCursor
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QTextBrowser, QTextEdit, QWidget
+from PySide6.QtCore import QEvent, QPointF, Qt, QTimer, QUrl, QUrlQuery, Signal
+from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QKeySequence, QPainter, QPen, QShortcut,
+                           QTextCursor)
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QMenu, QTextBrowser, QTextEdit,
+                               QToolTip, QWidget)
 
 from .common import button
 
@@ -45,9 +47,17 @@ def places(text: str, query: str) -> list[int]:
     return out
 
 
+def _cx(line, pos: int) -> float:
+    r = line.cursorToX(pos)
+    return r[0] if isinstance(r, tuple) else r
+
+
 class Findable(QTextBrowser):
     """A page whose find marks live beside its own highlighting, and whose words are looked up on a double-click."""
     word_lookup = Signal(str, object)     # double-click: the word, and where (global QPoint) to show it
+    note_add = Signal()                   # Add to notes (the selection is what's noted)
+    note_open = Signal(str)               # a noted passage's menu: its note's id
+    note_delete = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -56,6 +66,9 @@ class Findable(QTextBrowser):
         self.finding = False          # the find bar is open: the page doesn't follow the audio
         self._hand: tuple[float, int] | None = None    # Ctrl+drag: (mouse y, scroll value) where it began
         self.lookup_context: tuple[str, int, int] | None = None   # the last looked-up word's paragraph, start, end
+        self.noted: list[tuple[int, int, str, str]] = []   # passages with notes: (start, end, note id, tip)
+        self.note_color = ""                                # their faint underline; "" = none drawn
+        self.can_note = False                               # Add to notes is offered
         self.viewport().setCursor(Qt.ArrowCursor)
         QApplication.instance().installEventFilter(self)     # Ctrl and Alt change the pointer as they're pressed
 
@@ -90,7 +103,114 @@ class Findable(QTextBrowser):
     def viewportEvent(self, e):
         if e.type() == QEvent.Enter:
             self.viewport().setCursor(self._pointer(self.viewport().mapFromGlobal(QCursor.pos())))
+        elif e.type() == QEvent.ToolTip and self.noted:
+            hit = self.note_at(e.pos())
+            if hit is not None:
+                QToolTip.showText(e.globalPos(), hit[3], self.viewport())
+                return True
         return super().viewportEvent(e)
+
+    # ------------------------------------------------------------ selection menu and notes
+    def note_at(self, pos) -> tuple[int, int, str, str] | None:
+        """The noted passage under a point of the page, if any."""
+        at = self.cursorForPosition(pos).position()
+        return next((n for n in self.noted if n[0] <= at <= n[1]), None)
+
+    def selection_parts(self, edge: int = 40) -> tuple[int, int, str, str, str, str] | None:
+        """The selection as a note needs it: (start, end, its words, a little before, a little after, the
+        paragraph(s) round it)."""
+        c = self.textCursor()
+        if not c.hasSelection():
+            return None
+        a, b = c.selectionStart(), c.selectionEnd()
+        doc = self.document()
+
+        def text(x, y):
+            t = QTextCursor(doc)
+            t.setPosition(max(0, x))
+            t.setPosition(min(y, doc.characterCount() - 1), QTextCursor.KeepAnchor)
+            return t.selectedText().replace("\u2029", " ").replace("\u2028", " ").replace("\ufffc", "")
+        first, last = doc.findBlock(a), doc.findBlock(b)
+        context = text(first.position(), last.position() + last.length() - 1)
+        return a, b, text(a, b), text(a - edge, a), text(b, b + edge), context
+
+    def add_note(self):
+        if self.can_note and self.textCursor().hasSelection():
+            self.note_add.emit()
+
+    def contextMenuEvent(self, e):
+        menu = self.createStandardContextMenu(e.pos())
+        first = menu.actions()[0] if menu.actions() else None
+        mine = []
+        words = " ".join(self.textCursor().selectedText().replace("\u2029", " ").split())
+        if words:
+            short = words if len(words) <= 28 else words[:26].rstrip() + "…"
+            g = menu.addAction(f"Search Google for “{short}”")
+            g.triggered.connect(lambda: self.search_google(words))
+            mine.append(g)
+            if self.can_note:
+                n = menu.addAction("Add to notes")
+                n.setShortcut(QKeySequence("Ctrl+Shift+N"))
+                n.triggered.connect(self.note_add.emit)
+                mine.append(n)
+        hit = self.note_at(e.pos())
+        if hit is not None:
+            o = menu.addAction("Open note")
+            o.triggered.connect(lambda: self.note_open.emit(hit[2]))
+            d = menu.addAction("Delete note")
+            d.triggered.connect(lambda: self.note_delete.emit(hit[2]))
+            mine += [o, d]
+        if mine and first is not None:
+            for act in mine:
+                menu.removeAction(act)
+            menu.insertActions(first, mine)
+            menu.insertSeparator(first)
+        menu.exec(e.globalPos())
+
+    @staticmethod
+    def search_google(words: str):
+        url = QUrl("https://www.google.com/search")
+        q = QUrlQuery()
+        q.addQueryItem("q", words)
+        url.setQuery(q)
+        QDesktopServices.openUrl(url)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.noted and self.note_color:
+            self._paint_noted()
+
+    def _paint_noted(self):
+        """A hairline under each noted passage, faint: it's there when looked for, and otherwise out of the way."""
+        c = QColor(self.note_color)
+        c.setAlphaF(0.4)
+        painter = QPainter(self.viewport())
+        painter.setPen(QPen(c, 1))
+        doc, layout_ = self.document(), self.document().documentLayout()
+        dx, dy = -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
+        h = self.viewport().height()
+        for a, b, _id, _tip in self.noted:
+            block = doc.findBlock(a)
+            while block.isValid() and block.position() < b:
+                r = layout_.blockBoundingRect(block)
+                if r.top() + dy > h:
+                    break
+                if r.bottom() + dy >= 0:
+                    tl = block.layout()
+                    for i in range(tl.lineCount()):
+                        line = tl.lineAt(i)
+                        x0 = max(a - block.position(), line.textStart())
+                        x1 = min(b - block.position(), line.textStart() + line.textLength())
+                        t = block.text()[x0:x1]
+                        x1 -= len(t) - len(t.rstrip())
+                        if x0 >= x1:
+                            continue
+                        y = r.top() + line.y() + line.ascent() + max(1.5, line.descent() * 0.45) + dy
+                        y = round(y) + 0.5                       # on a pixel row: a crisp one-pixel line
+                        painter.drawLine(QPointF(r.left() + _cx(line, x0) + dx, y),
+                                         QPointF(r.left() + _cx(line, x1) + dx, y))
+                block = block.next()
+        painter.end()
 
     # Ctrl+drag moves the page with the mouse, like Acrobat's hand; it stops when the mouse does.
     def mousePressEvent(self, e):

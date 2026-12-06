@@ -31,6 +31,7 @@ Each book folder holds:
   - `book_map.json`: the whole-book pass (overall %, and a reason and summary for each chapter)
   - `cover.jpg`: the cover thumbnail on the library card, taken from the audiobook's embedded art, an image next to the audiobook (cover/folder/front.jpg first), or the EPUB's cover
   - `usage.jsonl`: one line per Claude call (tokens, cost at API prices, purpose)
+  - `notes.json`: your notes on the book (see Notes)
   - `chapters/<chapter>/alignment.json`: every sentence with its audio time
   - `chapters/<chapter>/keep70.json` and `keep70.md`: one abridged version per "% kept"
 - `chapters/NN Title.md`: chapters extracted from the EPUB. Delete the extras (front matter, notes).
@@ -116,6 +117,7 @@ The player opens in its own window, which remembers its size; it can be as narro
 | Player, summary | F2 | Skip silences on / off for this book (the audiobook, or Kokoro narration if that's playing) |
 | Player, summary | Alt+click a sentence or bridge | Jump there and play |
 | Player, summary | Double-click a word | Its dictionary entry and pronunciation |
+| Player, summary | Select words, right-click | Search Google for them, or **Add to notes** (Ctrl+Shift+N); right-click a noted passage to open or delete its note |
 | Player, summary | Ctrl+drag | Move the page up or down with the mouse (it stops when you stop); a plain drag still selects text |
 | Player, summary | Ctrl++ / Ctrl+- | Larger / smaller text |
 | Player | Esc | Close the word's entry |
@@ -204,6 +206,14 @@ Notes on the same page as the text that cites them (footnotes, or a chapter's ow
 - Matching finds each note in the audio just after the sentence citing it (narrators often read footnotes there). While a note is read, a **note panel** above the controls shows it, and the text keeps its place. Notes the narrator skips just aren't shown. Full mode lists a chapter's notes at its end.
 - References to a Notes section at the back (endnotes, rarely narrated) lose their stray numbers; that section stays its own chapter. Citations of a reference list ("Descartes (1641)") stay in the text. Contents and index pages are left as they are, and invisible elements (hidden page lists, hidden markers) are dropped.
 - Re-extracting a book's chapters (Book settings → Files) applies this to books imported earlier. It also clears those chapters' timing and abridged versions, since the text changes; transcripts are kept, so matching again is quick.
+
+## Notes
+
+Select words in the player or a summary, right-click and choose **Add to notes** (Ctrl+Shift+N); **Search Google for "…"** is on the same menu. While words are selected the page doesn't scroll with the audio. A noted passage gets a faint one-pixel line under it; hover for its comment, right-click to open or delete the note.
+
+The **Notes** window (the notes button on a library card, which appears once a book has notes, the button in the player's and the summary's header bar, or right-click the book → Notes) lists the book's notes down the left by chapter, then those from the summary's own writing, then any that can't be found any more. Each shows the passage round the words picked out, your comment, and the AI's explanation, with **Open in book** / **Open in summary**, **Comment**, **Explain** and **Delete**. **Explain with AI** explains every note not explained yet (eight to a request, each sent with a few sentences either side and your comment, which it answers if it's a question; it uses the chapter model in Settings → AI). **Copy as Markdown** and **Export as Markdown…** write them out, grouped the same way. The summary's ⋯ menu has **Copy as Markdown** and **Export as Markdown…** for the summary itself.
+
+Notes live in the book's `audio/abridgeit/notes.json`. Each keeps the words, about 40 characters either side and its paragraph, and where it was taken: the book's own sentences (a quote in the summary counts as the book's words), a bridge of one abridged version, or the summary's writing. A note on the book's text survives any abridging, and is found again even if its words move to another chapter. Making a summary or an abridgement again warns first when notes are on what it rewrites; the notes are kept either way, linked again if their words are in the new version, otherwise listed as unlinked.
 
 ## Looking up words
 
@@ -310,6 +320,7 @@ What's different: narrating speaks a paragraph at a time by default (turn it off
 | `abridgeit/dict_paths.py` | the library's `_dictionaries` folder; dictionaries saved by file name there, full paths in memory |
 | `abridgeit/gui/dictionaries_window.py` | the Dictionaries window (with `wordlist.py` and `dictpicker.py`), ported from NarrateIt |
 | `abridgeit/notes.py` | footnotes: found in EPUB pages, kept apart from the chapter's text |
+| `abridgeit/booknotes.py`, `gui/notes_window.py`, `gui/note_marks.py` | your notes on a book: saved with where they came from, found again by their words, marked on the page, listed, explained by the AI, written as Markdown |
 | `abridgeit/bridge_audio.py` | spoken bridges: Kokoro speech, loudness matching, clip files |
 | `abridgeit/cli.py` | command line: `uv run python -m abridgeit.cli abridge "<book>" 5 60`; `speak "<book>" 5` speaks a chapter's bridges |
 | `abridgeit/gui/hotkeys.py` | Windows global hotkeys for the pinned player |

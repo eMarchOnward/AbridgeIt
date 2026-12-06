@@ -10,14 +10,17 @@ from html import escape
 import time
 
 from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QHBoxLayout, QLabel,
-                               QLineEdit, QMainWindow, QMenu, QSizePolicy, QSlider, QVBoxLayout, QWidget)
+                               QLineEdit, QMainWindow, QMenu, QMessageBox, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from ..library import Book, Chapter
 from ..settings import Settings
 from .. import bridge_audio, figures, skipsilence
 from ..textprep import plain
 from ..store import Alignment, BookStore, Segment, Version
+from .. import booknotes as bn
+from . import note_marks
 from . import theme as th
 from PySide6.QtCore import QSize
 
@@ -106,7 +109,8 @@ class PlayerView(ReadingOptions, QWidget):
     style_changed = Signal()
     chapter_changed = Signal(str)
     back_to_summary = Signal()
-    pin_toggled = Signal(bool)       # the chapter title, for the window title
+    pin_toggled = Signal(bool)
+    notes_requested = Signal(object, str)     # Book, a note to show ("": the first)       # the chapter title, for the window title
 
     def __init__(self, settings: Settings):
         super().__init__()
@@ -183,6 +187,9 @@ class PlayerView(ReadingOptions, QWidget):
         self.find_btn = button("", flat=True, tip="Find in this chapter (Ctrl+F)")
         self.find_btn.clicked.connect(lambda: self.find.toggle())
         rb.addWidget(self.find_btn)
+        self.notes_btn = button("", flat=True, tip="This book's notes (select words, right-click → Add to notes)")
+        self.notes_btn.clicked.connect(lambda: self.book and self.notes_requested.emit(self.book, ""))
+        rb.addWidget(self.notes_btn)
         rb.addWidget(self.pin_btn)
         rb.addWidget(help_btn)
         rb.addWidget(self.view_btn)
@@ -192,6 +199,12 @@ class PlayerView(ReadingOptions, QWidget):
         self.reader.image_source = lambda src: figures.image_data(self.book, src) if self.book else None
         self.reader.sentence_clicked.connect(self._jump_to_sentence)
         self.reader.word_lookup.connect(self._lookup_word)
+        self.reader.can_note = True
+        self.reader.note_add.connect(self._add_note)
+        self.reader.note_open.connect(lambda nid: self.book and self.notes_requested.emit(self.book, nid))
+        self.reader.note_delete.connect(self._delete_note)
+        QShortcut(QKeySequence("Ctrl+Shift+N"), self, self.reader.add_note)
+        note_marks.hub().changed.connect(lambda b: note_marks.same(b, self.book) and self._mark_notes())
         # Books read without audio: the place is saved shortly after the page last moved.
         self._reading = False             # the page shows a place to save
         self._read_at: tuple[int, int] | None = None     # (scroll value, sentence) as opened
@@ -300,6 +313,7 @@ class PlayerView(ReadingOptions, QWidget):
         self.reader.set_style(th.get(s.theme), s.reader_font, s.reader_font_size, s.reader_line_height,
                               s.reader_width, s.follow_style, s.follow_color, s.auto_scroll, s.bridge_style,
                               s.summary_font)
+        self.reader.note_color = th.mark_color(th.get(s.theme), s.follow_color)
         self.speed_label.setText(f"{self.engine.rate:.2f}×")
         self._paint_icons()
         self.back_btn.setToolTip(f"Back {s.jump_back}s (←)")
@@ -312,6 +326,8 @@ class PlayerView(ReadingOptions, QWidget):
         self.pin_btn.setIconSize(QSize(20, 20))
         self.find_btn.setIcon(icon("search", t.muted, 20))
         self.find_btn.setIconSize(QSize(20, 20))
+        self.notes_btn.setIcon(icon("notes", t.muted, 20))
+        self.notes_btn.setIconSize(QSize(20, 20))
         for b, kind in ((self.prev_ch, "prev"), (self.back_btn, "back"), (self.fwd_btn, "forward"),
                         (self.next_ch, "next")):
             b.setIcon(icon(kind, t.text, 22))
@@ -543,6 +559,7 @@ class PlayerView(ReadingOptions, QWidget):
             else:
                 pause_after = {i for i in where.values() if 0 <= i < len(segments) - 1}
         self.reader.set_blocks(self._blocks())
+        self._mark_notes()
         self._index_sentences()
         start = self.store.position(self.chapter, self._mode_key())
         read = self.store.reading_place(self.chapter) if start is None and not autoplay else None
@@ -582,6 +599,7 @@ class PlayerView(ReadingOptions, QWidget):
                 self.mode = "full"
                 self.mode_full.setChecked(True)
         self.reader.set_blocks(self._blocks())
+        self._mark_notes()
         self._index_sentences()
         self._set_transport(False)
         chapter = self.chapter
@@ -681,6 +699,66 @@ class PlayerView(ReadingOptions, QWidget):
         paras += [None] * (len(blocks) - len(paras))
         kept = None if ids is None else {s.para for s in al.sentences if s.id in ids and s.kind != "note"}
         return figures.insert(blocks, paras, figures.for_chapter(self.book, self.chapter), kept)
+
+    # ------------------------------------------------------------ notes
+    def _add_note(self):
+        """Add the selected words to the book's notes, anchored to the sentences (or the bridge) they're in."""
+        parts = self.reader.selection_parts()
+        if not parts or not self.book or not self.chapter:
+            return
+        a, b, text, before, after, context = parts
+        sids = sorted(sid for sid, (x, y) in self.reader.spans.items() if x < b and y > a)
+        own = [sid for sid in sids if sid >= 0]
+        stem = self.chapter.path.stem
+        if own:
+            where = {"in": "book", "chapter": stem, "first": own[0], "last": own[-1]}
+        elif sids and self.version and 0 <= -1000 - sids[0] < len(self.version.bridges):
+            where = {"in": "bridge", "chapter": stem, "keep": self.version.keep_percent,
+                     "after": self.version.bridges[-1000 - sids[0]].after}
+        else:
+            self.status.setText("Pick words of the chapter to add them to the notes")
+            return
+        bn.add(self.book, bn.new(text, before, after, context, where))
+        self.reader.clear_selection()
+        self.status.setText(f"Added to notes · {bn.count(self.book)} in this book")
+        note_marks.changed(self.book)
+
+    def _delete_note(self, note_id: str):
+        note = next((n for n in bn.load(self.book) if n["id"] == note_id), None) if self.book else None
+        if note is None:
+            return
+        if QMessageBox.question(self, "Delete note", f"Delete the note on “{note['text'][:80]}”?",
+                                QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        bn.delete(self.book, note_id)
+        note_marks.changed(self.book)
+
+    def _mark_notes(self):
+        """A faint line under the passages of this chapter that have notes."""
+        r = self.reader
+        r.noted = []
+        if self.book and self.chapter and r.spans:
+            stem, keep = self.chapter.path.stem, self.version.keep_percent if self.version else None
+            for n in bn.load(self.book):
+                w = n.get("where") or {}
+                if w.get("chapter") != stem:
+                    continue
+                if w.get("in") == "book":
+                    first = w.get("first", -1)
+                    sids = [sid for sid in r.spans if 0 <= sid and first <= sid <= w.get("last", first)]
+                    if not sids:
+                        continue                     # not in this version
+                    lo, hi = r.spans[min(sids)][0], r.spans[max(sids)][1]
+                elif w.get("in") == "bridge" and self.version and w.get("keep") == keep:
+                    i = next((i for i, b in enumerate(self.version.bridges) if b.after == w.get("after")), None)
+                    if i is None or bridge_sid(i) not in r.spans:
+                        continue
+                    lo, hi = r.spans[bridge_sid(i)]
+                else:
+                    continue
+                at = note_marks.locate(r.document(), n, lo, hi) or (lo, hi)
+                r.noted.append((*at, n["id"], note_marks.tip(n)))
+        r.viewport().update()
 
     def _index_sentences(self):
         timed = sorted([(s.file, s.start, s.id) for s in self.alignment.sentences

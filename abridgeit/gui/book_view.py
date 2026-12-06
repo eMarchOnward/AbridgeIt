@@ -797,6 +797,10 @@ class BookView(QWidget):
         from .summary_view import SummaryDialog, SummaryWorker
         dlg = SummaryDialog(self.book, self)
         if dlg.exec() == QDialog.Accepted:
+            from .. import booknotes
+            from .note_marks import warn
+            if not warn(self, booknotes.on_summary(self.book, dlg.what.currentData()), "the summary's writing"):
+                return
             if dlg.kind.currentData() != self.book.genre:
                 self.book.genre = dlg.kind.currentData()
                 self.book.save_meta()
@@ -1372,6 +1376,11 @@ class BookView(QWidget):
                 self, "Replace versions",
                 f"{len(existing)} of the selected chapters already have a version at their target. "
                 "Make those again?") != QMessageBox.Yes:
+            return
+        from .. import booknotes
+        from .note_marks import warn
+        if not warn(self, booknotes.on_bridges(self.book, {c.path.stem: keeps[c.path.stem] for c in existing}),
+                    "the bridges of these chapters"):
             return
         self._start_worker(sel, keeps)
 

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QSizePolicy, QComboBox, QDialog, QDialogButtonBox
                                QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QSpinBox,
                                QStackedWidget, QVBoxLayout, QWidget, QApplication)
 
-from .. import styles, summary
+from .. import booknotes, styles, summary
 from ..audio import AUDIO_EXTS
 from ..library import Book, ImportReport, add_to_book, import_paths, scan_library, trash
 from ..settings import Settings
@@ -82,6 +82,7 @@ class MainWindow(QMainWindow):
         self.library.book_menu.connect(self.book_menu)
         self.library.play_book.connect(self.play_book)
         self.library.open_summary.connect(self.open_summary)
+        self.library.open_notes.connect(self.open_notes)
         self.library.match_book.connect(lambda book: (self.open_book(book), self.book_view.match_all()))
 
         self.book_view = BookView(settings.keep_percent)
@@ -92,6 +93,7 @@ class MainWindow(QMainWindow):
 
         self.player: PlayerWindow | None = None     # created on first use
         self.summary = None                         # SummaryWindow, the same
+        self.notes = None                           # NotesWindow, the same
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self.library)
@@ -156,6 +158,8 @@ class MainWindow(QMainWindow):
             self.player.view.theme_changed.connect(self.set_theme)
             self.player.view.style_changed.connect(lambda: self.summary and self.summary.apply_style())
             self.player.view.back_to_summary.connect(self._back_to_summary)
+            self.player.view.notes_requested.connect(self.open_notes)
+            self.player.view.style_changed.connect(lambda: self.notes and self.notes.apply_style())
             self.player.closed.connect(self._player_closed)
 
     def open_summary(self, book: Book):
@@ -171,8 +175,33 @@ class MainWindow(QMainWindow):
             self.summary.narrate_requested.connect(self._narrate_summary)
             self.summary.brief_requested.connect(self._make_brief)
             self.summary.stop_requested.connect(self._stop_narrating)
+            self.summary.notes_requested.connect(self.open_notes)
+            self.summary.style_changed.connect(lambda: self.notes and self.notes.apply_style())
         self.summary.open_book(book)
         self.library.touched(book)                  # a summary read counts as the book read
+
+    def open_notes(self, book: Book, note_id: str = ""):
+        from .notes_window import NotesWindow
+        if self.notes is None:
+            self.notes = NotesWindow(self.settings)
+            self.notes.open_in_book.connect(self._open_in_book)
+            self.notes.open_bridge.connect(self._open_bridge)
+            self.notes.open_in_summary.connect(self._open_note_in_summary)
+        self.notes.open_book(book, note_id)
+
+    def _open_bridge(self, book: Book, stem: str):
+        ch = next((c for c in book.chapters() if c.path.stem == stem), None)
+        if ch is None:
+            QMessageBox.information(self, "Open in book", "That chapter was deleted from AbridgeIt.")
+            return
+        self.open_player(book, ch, "abridged")
+
+    def _open_note_in_summary(self, book: Book, note_id: str):
+        self.open_summary(book)
+        self.summary.show()
+        self.summary.raise_()
+        self.summary.activateWindow()
+        self.summary.show_note(note_id)
 
     def _make_summary(self, book: Book):
         self.open_book(book)
@@ -193,6 +222,9 @@ class MainWindow(QMainWindow):
         if self.book_view.thread:
             QMessageBox.information(self.summary, "Brief", "AbridgeIt is busy with another job. "
                                     "Try again when it's finished.")
+            return
+        from .note_marks import warn
+        if not warn(self.summary, booknotes.on_summary(book, "brief"), "the brief version"):
             return
         from .summary_view import SummaryWorker
         self._summary_job(book, SummaryWorker(book, options, what="brief"))
@@ -247,6 +279,8 @@ class MainWindow(QMainWindow):
             self.player.view.apply_style()
         if self.summary:
             self.summary.apply_style()
+        if self.notes:
+            self.notes.apply_style()
         self.refresh()
 
     def closeEvent(self, e):
@@ -337,6 +371,8 @@ class MainWindow(QMainWindow):
             menu.addAction("Recap" if book.genre == "fiction" else "Summary", lambda: self.open_summary(book))
         else:
             menu.addAction("Create recap…" if book.genre == "fiction" else "Create summary…", lambda: self._make_summary(book)).setEnabled(bool(book.chapters()))
+        if booknotes.count(book):
+            menu.addAction("Notes", lambda: self.open_notes(book))
         match = menu.addAction("Match every chapter to the audio",
                                lambda: (self.open_book(book), self.book_view.match_all()))
         match.setEnabled(bool(book.audio_files and book.has_text))
