@@ -10,11 +10,12 @@ from __future__ import annotations
 import re
 import time
 
-from PySide6.QtCore import QPoint, QPointF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QFont, QImage, QPainter, QPen, QPixmap, QTextBlockFormat, QTextCharFormat,
                            QTextCursor, QTextDocument, QTextFormat, QTextImageFormat)
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QScrollArea, QTextBrowser, QTextEdit, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QScrollArea, QTextBrowser, QTextEdit, QToolButton, QVBoxLayout
 
+from .common import icon
 from .find_bar import Findable
 from .margin_pill import MarginPill, side_line, span_extent
 from .theme import Theme, highlight_color, mark_color
@@ -205,7 +206,7 @@ class ReaderView(Findable):
                 fmt.setFontPointSize(self.font_size * 0.95)
                 bf = block_fmt(para_gap * 0.4, para_gap * 1.2, indent=self.font_size * 2.2)
             elif kind == "notes_heading":
-                fmt.setForeground(QColor(t.muted))
+                fmt.setForeground(QColor(t.page_muted))
                 fmt.setFontPointSize(self.font_size * 0.8)
                 fmt.setFontWeight(QFont.Weight.Bold)
                 fmt.setFontCapitalization(QFont.AllUppercase)
@@ -218,7 +219,7 @@ class ReaderView(Findable):
                 bf = block_fmt(para_gap * (0.6 if kind == "divider" else 0.8), para_gap * 1.2)
                 bf.setAlignment(Qt.AlignHCenter)
                 bf.setLineHeight(100, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)   # no gap under it
-                fmt.setForeground(QColor(t.muted))
+                fmt.setForeground(QColor(t.page_muted))
             elif kind == "message":
                 fmt.setForeground(QColor(t.bridge))
                 fmt.setFontItalic(True)
@@ -284,11 +285,11 @@ class ReaderView(Findable):
             if kind == "divider":
                 cur.insertText(src if src and not image else "*   *   *", fmt)
             return
-        name = f"figure:{kind}:{src}:{self.theme.muted if kind == 'divider' else ''}"
+        name = f"figure:{kind}:{src}:{self.theme.page_muted if kind == 'divider' else ''}"
         if kind == "divider":                               # an ornament in the page's own colour
-            key = (src, self.theme.muted)
+            key = (src, self.theme.page_muted)
             if key not in self._tints:
-                self._tints[key] = _tinted(img, QColor(self.theme.muted))
+                self._tints[key] = _tinted(img, QColor(self.theme.page_muted))
             img = self._tints[key]
         self.document().addResource(QTextDocument.ImageResource, QUrl(name), img)
         f = QTextImageFormat()
@@ -492,27 +493,70 @@ def _tinted(img: QImage, color: QColor) -> QImage:
 
 
 class PictureDialog(QDialog):
-    """A picture at full size (scaled down to fit the screen). Click or Esc to close."""
+    """A picture at full size (scaled down to fit the screen). Click or Esc to close.
+
+    The button in the corner makes it fill the window, keeping its shape and following the window's
+    size; pressed again, the picture goes back to full size."""
 
     def __init__(self, img: QImage, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Picture")
+        self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
+        self._img = img
         screen = (parent.screen() if parent else self.screen()).availableGeometry()
         pix = QPixmap.fromImage(img)
         if pix.width() > screen.width() * 0.9 or pix.height() > screen.height() * 0.85:
             pix = pix.scaled(int(screen.width() * 0.9), int(screen.height() * 0.85), Qt.KeepAspectRatio,
                              Qt.SmoothTransformation)
-        label = QLabel()
+        self._actual = pix
+        self.label = label = QLabel()
         label.setPixmap(pix)
         label.setAlignment(Qt.AlignCenter)
-        area = QScrollArea()
+        self.area = area = QScrollArea()
         area.setWidget(label)
         area.setWidgetResizable(True)
         area.setFrameShape(QScrollArea.NoFrame)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(area)
+        self.fill_btn = QToolButton(self)
+        self.fill_btn.setCheckable(True)
+        self.fill_btn.setFocusPolicy(Qt.NoFocus)
+        self.fill_btn.setCursor(Qt.PointingHandCursor)
+        self.fill_btn.setIconSize(QSize(20, 20))
+        self.fill_btn.setFixedSize(34, 34)
+        self.fill_btn.setStyleSheet(
+            "QToolButton { background: rgba(0, 0, 0, 130); border: none; border-radius: 6px; padding: 0; }"
+            "QToolButton:hover { background: rgba(0, 0, 0, 190); }")
+        self.fill_btn.toggled.connect(self._set_fill)
+        area.viewport().installEventFilter(self)
+        self._set_fill(False)
         self.resize(pix.width() + 4, pix.height() + 4)
+
+    def _set_fill(self, on: bool):
+        self.fill_btn.setIcon(icon("shrink" if on else "expand", "#ffffff", 20))
+        self.fill_btn.setToolTip("Actual size" if on else "Fill the window")
+        bars = Qt.ScrollBarAlwaysOff if on else Qt.ScrollBarAsNeeded
+        self.area.setHorizontalScrollBarPolicy(bars)
+        self.area.setVerticalScrollBarPolicy(bars)
+        self._fit()
+
+    def _fit(self):
+        view = self.area.viewport().size()
+        self.fill_btn.move(max(0, view.width() - self.fill_btn.width() - 8), 8)
+        self.fill_btn.raise_()
+        if not self.fill_btn.isChecked():
+            self.label.setPixmap(self._actual)
+        elif not view.isEmpty():
+            ratio = self.devicePixelRatioF()
+            pix = QPixmap.fromImage(self._img.scaled(view * ratio, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            pix.setDevicePixelRatio(ratio)
+            self.label.setPixmap(pix)
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Resize and obj is self.area.viewport():
+            self._fit()
+        return super().eventFilter(obj, e)
 
     def mouseReleaseEvent(self, e):
         self.accept()

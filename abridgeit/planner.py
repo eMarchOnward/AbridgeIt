@@ -53,8 +53,9 @@ def ask_claude(prompt: str, model: str = "", purpose: str = "", chapter: str = "
     """The AI's reply, from the provider chosen in Settings → AI. model: that provider's model name
     (Settings.chapter_model() / pass_model()); "" = its default. json_reply: the prompt asks for JSON
     (with an API key, JSON mode is asked for where the model has it; Claude Code is left as it is)."""
-    from . import ai
+    from . import ai, prompt_record
     from .settings import Settings
+    prompt_record.note(purpose, chapter, prompt)
     s = Settings.load()
     if not ai.is_api(s):
         return _claude_code(prompt, model, purpose, chapter, log, timeout)
@@ -260,6 +261,9 @@ STYLE: {style_name}. {guidance}
 - Read the first kept sentence after every cut: it must make sense without what was cut. Watch for
   {dangling} pointing at removed text. If it doesn't stand on
   its own, keep the sentence(s) it depends on, or cut it too.
+- Watch for names too: if the kept text uses a person, place, group or unusual term whose explanation would be
+  cut, prefer keeping the sentence that explains it when that fits the rules above. Otherwise the bridge before
+  it introduces it (see below).
 
 BRIDGES
 - A bridge is your own short summary (at most {bridge_max} sentences) of what a cut removed, shown in italics.
@@ -270,7 +274,13 @@ BRIDGES
   first heading. It may have one extra sentence per section.
 - {voice}
 - Present tense. Don't evaluate or praise; just say what was skipped.
-{listening}{genre_bridges}
+- Introduce names the reader hasn't met: when a bridge names a person, place, group or unusual term for the
+  first time, or a cut removes where the author first explains one that the kept text or a later bridge uses,
+  say in a few words who or what it is ("Kumarajiva, a monk who translated Buddhist texts into Chinese, ...").
+  Only what is new and not obvious: never what every reader knows, and not when the kept text right after the
+  bridge explains it anyway. Fit the introduction into a sentence rather than adding one, so the bridge stays
+  short.
+{listening}{genre_bridges}{who}
 
 Reply with JSON only:
 {{"keep": [[first_id, last_id], ...], "bridges": [{{"after": sentence_id, "text": "..."}}]}}
@@ -331,25 +341,28 @@ def make_plan(sents: list[Sent], keep_percent: int, style: Style, voice: str = "
               genre: str = "nonfiction", instructions: str = "", general_instructions: str = "",
               book: str = "", author: str = "", context: str = "", model: str = "",
               chapter: str = "", attempts: int = 2, log: UsageLog | None = None,
-              levels: dict[int, int] | None = None, listening: bool = True) -> Plan:
-    """listening: the bridges will be spoken, so they're written to be heard."""
+              levels: dict[int, int] | None = None, listening: bool = True, who: str = "",
+              kind: str = "") -> Plan:
+    """listening: the bridges will be spoken, so they're written to be heard. who: the names this chapter is
+    the first to mention, from the book's glossary (glossary.for_chapter), to introduce them by."""
     total = sum(_words(s) for s in sents)
     if keep_percent >= 100:
         return Plan([[0, len(sents) - 1]], [], total, total)
     target = round(total * keep_percent / 100)
     feedback, best, best_score = "", None, None
     g_name = genre if genre in _styles.GENRES else _styles.DEFAULT_GENRE
-    g = _styles.genre(g_name)
+    g = _styles.genre(g_name, kind)
     for attempt in range(attempts):
         prompt = PROMPT.format(
             book=book or "unknown", author=author or "unknown author", pct=keep_percent, target=target,
             total=total, context=context, style_name=style.name, guidance=style.guidance,
             min_run=style.min_run, summarize_pct=round(style.summarize_below * 100),
             bridge_max=style.bridge_max, bridge_min=style.bridge_min_words,
-            voice=_styles.voice(genre, voice), feedback=feedback, genre=g_name,
+            voice=_styles.voice(genre, voice, kind), feedback=feedback, genre=g_name,
             genre_keep=g.keep, dangling=g.dangling, genre_bridges=g.bridges,
             instructions=instructions_block(instructions, general_instructions),
-            listening=listening_rule("Bridges") if listening else "", chapter=_listing(sents))
+            listening=listening_rule("Bridges") if listening else "", chapter=_listing(sents),
+            who=who)
         ids, bridges = _parse(ask_claude(prompt, model, "chapter plan" + (" (retry)" if attempt else ""),
                                          chapter, log), sents)
         ids, bridges = repair(sents, ids, bridges, style, levels)

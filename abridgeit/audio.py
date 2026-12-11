@@ -65,6 +65,12 @@ def audio_tags(path: Path) -> tuple[str, str]:
 
 
 def duration(path: Path) -> float:
+    """The file's length in seconds (kept until the file changes: reading the tags is slow)."""
+    from .filecache import get
+    return get(path, "seconds", lambda: _duration(path))
+
+
+def _duration(path: Path) -> float:
     try:
         f = mutagen.File(path)
         return float(f.info.length) if f is not None else 0.0

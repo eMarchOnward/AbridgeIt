@@ -18,8 +18,8 @@ def _ask(prompts):
         if purpose.startswith("summary notes"):
             return json.dumps({"gist": f"About {chapter}.", "ideas": [
                 {"name": "I", "explanation": "E", "support": ["S1-S2: x"], "limits": "", "passages": [[3, 5]]}]})
-        if purpose.startswith("summary terms"):
-            return json.dumps({"terms": []})
+        if purpose.startswith("summary glossary"):
+            return json.dumps({"entries": []})
         if purpose.startswith("summary outline"):
             return json.dumps({"thesis": "Th", "takeaways": ["a"], "connections": "c", "concepts": [
                 {"title": "One", "line": "l", "sources": ["C1.1"], "share": 100}]})

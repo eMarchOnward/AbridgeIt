@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QProgressBar, QScrollArea,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QProgressBar, QPushButton, QScrollArea,
                                QSizePolicy,
                                QVBoxLayout, QWidget)
 
@@ -17,6 +17,8 @@ from .common import button, dropped_paths, icon, restyle
 
 
 COVER = 64                                  # thumbnail box, pixels
+FIRST_CARDS = 12                            # cards made at once (a screenful); the rest follow...
+MORE_MS = 40                                # ...as many as take about this long, between other events
 
 
 class BookCard(QFrame):
@@ -250,6 +252,7 @@ class LibraryView(QWidget):
 
     sort_changed = Signal(str)
     show_archived_changed = Signal(bool)
+    find_moved = Signal()                      # some books' linked files aren't found
 
     SORTS = {"played": "Recently played", "added": "Recently added", "title": "Title A–Z", "author": "Author A–Z"}
 
@@ -257,6 +260,12 @@ class LibraryView(QWidget):
         super().__init__()
         self.setAcceptDrops(True)
         self.cards: list[BookCard] = []
+        self._todo: list[Book] = []        # books whose cards are still to be made (a few at a time)
+        self._relaid = False               # laid out again while cards were still being made
+        self._more = QTimer(self)
+        self._more.setSingleShot(True)
+        self._more.setInterval(0)
+        self._more.timeout.connect(self._more_cards)
 
         # search and sort
         from .note_marks import hub
@@ -280,7 +289,13 @@ class LibraryView(QWidget):
         bar = QHBoxLayout()
         bar.setContentsMargins(16, 12, 16, 0)
         bar.addWidget(self.search, 1)
+        self.moved = QPushButton("Find moved files…")
+        self.moved.setToolTip("Some books' linked EPUBs or audiobooks aren't where they were. Show where one is "
+                              "now; files from the same folder are looked for there for every book.")
+        self.moved.clicked.connect(self.find_moved)
+        self.moved.hide()
         bar.addWidget(self.count)
+        bar.addWidget(self.moved)
         bar.addWidget(self.show_archived)
         bar.addWidget(QLabel("Sort"))
         bar.addWidget(self.sort)
@@ -321,8 +336,12 @@ class LibraryView(QWidget):
             if item.widget():
                 item.widget().deleteLater()
         self.cards = []
+        self._todo = []
         self.no_match.hide()
         self.count.clear()
+        n = sum(bool(b.missing) for b in books)
+        self.moved.setVisible(bool(n))
+        self.moved.setText(f"Find moved files ({n} book{'s' * (n != 1)})…")
         if not books:
             msg = ("Choose a library folder in Settings to get started." if root is None
                    else "No books yet. Drop an EPUB and its audiobook here.")
@@ -331,7 +350,40 @@ class LibraryView(QWidget):
             empty.setAlignment(Qt.AlignCenter)
             self.list_layout.addWidget(empty, 1)
             return
-        for book in books:
+        # A card takes ~20 ms to make (more with the library on a network drive), so the first screenful is
+        # made now and the rest a few at a time, in the order they'll be shown, keeping the window responsive.
+        self._todo = sorted(books, key=self._book_order())
+        self._make_cards(FIRST_CARDS)
+        self._apply()
+        self._relaid = False
+        if self._todo:
+            self._more.start()
+        else:
+            from .. import filecache
+            filecache.save()
+
+    def _book_order(self):
+        """The chosen sort, for books (cards not made yet): archived ones last, as they're usually hidden."""
+        def played(b):
+            try:
+                return b.store.last_played()
+            except OSError:
+                return 0.0
+
+        def archived(b):
+            try:
+                return b.store.is_archived()
+            except OSError:
+                return False
+        title = lambda b: title_key(b.display_title)
+        orders = {"played": lambda b: (-played(b), title(b)), "added": lambda b: (-b.added, title(b)),
+                  "title": title, "author": lambda b: ((b.author or "~").lower(), title(b))}
+        order = orders.get(self.sort.currentData(), title)
+        return lambda b: (archived(b), order(b))
+
+    def _make_cards(self, n: int) -> list[BookCard]:
+        made = []
+        for book in self._todo[:n]:
             card = BookCard(book)
             card.setParent(self.list_host)          # a card shown without a parent flashes up as its own window
             card.hide()
@@ -347,7 +399,42 @@ class LibraryView(QWidget):
             except OSError:
                 card.played = 0.0
             self.cards.append(card)
-        self._apply()
+            made.append(card)
+        del self._todo[:n]
+        return made
+
+    def _more_cards(self):
+        if not self._todo:
+            return
+        import time
+        t0, made = time.perf_counter(), []
+        while self._todo and (not made or (time.perf_counter() - t0) * 1000 < MORE_MS):     # one at least
+            made += self._make_cards(1)
+        if not self._todo:
+            if self._relaid or self.show_archived.isChecked():
+                self._apply()                      # the order changed while loading: lay them all out again
+            else:                                  # already in order (archived ones last, hidden)
+                words = self.search.text().lower().split()
+                for card in made:
+                    self.list_layout.insertWidget(self.list_layout.count() - 1, card)
+                    card.setVisible(self._matches(card, words))
+                self._show_count(words)
+            from .. import filecache
+            filecache.save()                       # what was worked out for the cards, for next time
+            return
+        # made in the order they're shown: added at the end (before the stretch), not the whole list laid again
+        words = self.search.text().lower().split()
+        for card in made:
+            self.list_layout.insertWidget(self.list_layout.count() - 1, card)
+            card.setVisible(self._matches(card, words))
+        self._show_count(words)
+        self._more.start()
+
+    def finish_loading(self):
+        """Make every card still to be made now (for anything that needs them all)."""
+        if self._todo:
+            self._make_cards(len(self._todo))
+            self._apply()
 
     def _notes_changed(self, book):
         for card in self.cards:
@@ -370,13 +457,10 @@ class LibraryView(QWidget):
         if not self.cards:
             return
         words = self.search.text().lower().split()
-
-        def matches(card) -> bool:
-            if card.archived and not (words or self.show_archived.isChecked()):
-                return False
-            hay = f"{card.book.display_title} {card.book.author}".lower()
-            return all(w in hay for w in words)
-
+        matches = lambda card: self._matches(card, words)
+        if self._todo:
+            self._todo.sort(key=self._book_order())     # the sort may have changed: the rest follow it too
+            self._relaid = True
         key = self.sort.currentData()
         title = lambda c: title_key(c.book.display_title)
         orders = {
@@ -395,9 +479,23 @@ class LibraryView(QWidget):
             card.setVisible(ok)
             shown += ok
         self.list_layout.addStretch(1)
+        self._show_count(words, shown)
+
+    def _matches(self, card, words: list[str]) -> bool:
+        if card.archived and not (words or self.show_archived.isChecked()):
+            return False
+        hay = f"{card.book.display_title} {card.book.author}".lower()
+        return all(w in hay for w in words)
+
+    def _show_count(self, words: list[str], shown: int | None = None):
+        cards = self.cards
+        if shown is None:
+            shown = sum(c.isVisibleTo(self.list_host) for c in cards)
         archived = sum(c.archived for c in cards)
         self.show_archived.setVisible(bool(archived))
-        if words:
+        if self._todo:
+            self.count.setText(f"Loading… {len(cards)} of {len(cards) + len(self._todo)}")
+        elif words:
             self.count.setText(f"{shown} of {len(cards)}")
         else:
             n = len(cards) - archived
@@ -405,7 +503,7 @@ class LibraryView(QWidget):
             self.count.setText(f"{n} book{'s' * (n != 1)}{hidden}")
         self.no_match.setText("Every book is archived. Tick Show archived to see them." if not words else
                               f"No books match “{self.search.text().strip()}”.")
-        self.no_match.setVisible(not shown)
+        self.no_match.setVisible(not shown and not self._todo)
 
     def set_archived(self, book: Book, value: bool):
         card = next((c for c in self.cards if c.book.folder == book.folder), None)

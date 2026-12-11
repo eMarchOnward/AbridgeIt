@@ -3,6 +3,10 @@
 They show that something went wrong or differs: a box the narrator reads somewhere else than the book
 prints it, a chapter that wasn't found, or text the EPUB doesn't have. Uses only what matching already
 made (saved timing and transcripts), so nothing is transcribed here.
+
+A stretch the reader has looked at and found fine (credits, a publisher's intro) can be ignored: it's still
+listed, marked, but not counted or warned about. report() describes the book's whole matching as text, to
+paste into an AI chat or a bug report.
 """
 from __future__ import annotations
 
@@ -34,6 +38,8 @@ class Gap:
     words: int | None                   # words heard in it (None: not transcribed)
     opening: str = ""                   # what it starts with, as heard
     printed: list[str] = field(default_factory=list)    # chapters whose text has passages heard here
+    ignored: str = ""                   # the reader's reason for ignoring it ("" = not ignored)
+    heard: list[str] = field(default_factory=list)      # what's heard in it: its start, middle and end
 
     @property
     def seconds(self) -> float:
@@ -155,7 +161,8 @@ def find_gaps(book: Book) -> list[Gap]:
         if words is not None and len(words) < SPARSE * (b - a):
             return
         out.append(Gap(a, b, pieces(a, b), where, None if words is None else len(words),
-                       "" if words is None else "".join(w.w for w in words[:16]).strip()))
+                       "" if words is None else "".join(w.w for w in words[:16]).strip(),
+                       heard=[] if words is None else _snippets(words)))
 
     # inside chapters
     covered: list[tuple[float, float, Chapter]] = []
@@ -197,7 +204,129 @@ def find_gaps(book: Book) -> list[Gap]:
     out.sort(key=lambda g: g.start)
     if out:
         _find_printed(book, out, words_in)
+    _mark_ignored(book, out)
     return out
+
+
+SNIPPET = 60                # words of each part of a stretch the report quotes
+
+
+def _snippets(words: list[Word]) -> list[str]:
+    said = lambda ws: "".join(w.w for w in ws).strip()
+    if len(words) <= 3 * SNIPPET:
+        return [said(words)]
+    mid = len(words) // 2 - SNIPPET // 2
+    return [said(words[:SNIPPET]), said(words[mid:mid + SNIPPET]), said(words[-SNIPPET:])]
+
+
+def active(gaps: list[Gap]) -> list[Gap]:
+    """The stretches not ignored: the ones to warn about."""
+    return [g for g in gaps if not g.ignored]
+
+
+def _parts(book: Book, g: Gap) -> list[list]:
+    return [[book.audio_files[s.file].name, round(s.start, 1), round(s.end, 1)] for s in g.segments]
+
+
+def _shared(a: list[list], b: list[list]) -> float:
+    """Seconds two stretches (as [file name, start, end] parts) have in common."""
+    return sum(max(0.0, min(e1, e2) - max(s1, s2)) for f1, s1, e1 in a for f2, s2, e2 in b
+               if f1.lower() == f2.lower())
+
+
+def _mark_ignored(book: Book, gaps: list[Gap]) -> None:
+    """A stretch is ignored if it's mostly one the reader ignored (matching again moves the ends a little)."""
+    saved = book.store.ignored_gaps()
+    for g in gaps:
+        mine = _parts(book, g)
+        for x in saved:
+            if _shared(mine, x["parts"]) >= 0.6 * max(g.seconds, sum(e - s for _, s, e in x["parts"])):
+                g.ignored = x.get("reason") or "ignored"
+                break
+
+
+def ignore(book: Book, g: Gap, reason: str) -> None:
+    """Ignore a stretch (reason given), or stop ignoring it (reason "")."""
+    mine = _parts(book, g)
+    saved = [x for x in book.store.ignored_gaps()
+             if _shared(mine, x["parts"]) < 0.6 * max(g.seconds, sum(e - s for _, s, e in x["parts"]))]
+    if reason:
+        saved.append({"parts": mine, "reason": reason})
+    book.store.set_ignored_gaps(saved)
+    g.ignored = reason
+
+
+# ---------------------------------------------------------------- the report
+
+_HOW = {"title": "the audio part with its title", "within": "its part of the audio with its title",
+        "words": "its opening and closing words in the whole-book transcript",
+        "votes": "all its words in the whole-book transcript", "neighbours": "the audio between its neighbours"}
+
+
+def report(book: Book, gaps: list[Gap]) -> str:
+    """How the book's text is matched to its audio, as Markdown: for an AI chat or a bug report."""
+    from .audio import audio_parts, format_duration
+    from .pipeline import WORDS_PER_SECOND
+    files = book.audio_files
+    lengths = [duration(f) for f in files]
+    out = [f"# Matching report: {book.display_title}", "",
+           "AbridgeIt matches each EPUB chapter to a stretch of the audiobook (found by the audio's chapter titles, "
+           "else in a Whisper transcript of the whole book), then times its sentences from the transcript. "
+           "Times are h:mm:ss. Whisper mishears names and numbers.", "",
+           f"Author: {book.author or '?'}  ", f"EPUB: {book.epub.name if book.epub else 'none'}", "",
+           "## Audio files", ""]
+    out += [f"{n + 1}. {f.name} ({format_duration(x)})" for n, (f, x) in enumerate(zip(files, lengths))]
+    parts = audio_parts(files) if files else []
+    if len(files) == 1 and len(parts) > 1:
+        out += ["", "Its chapters:"] + [f"- {clock(p.start)} {p.title}" for p in parts]
+    out += ["", "## Chapters", "",
+            "Expected: the chapter's words at a typical narrator's pace (⚠: its audio is far longer or shorter). "
+           "Timed: sentences given a time.", "",
+            "| # | Chapter | Words | Audio | Length | Expected | Found by | Timed |", "|---|---|---|---|---|---|---|---|"]
+    index = {f.resolve(): i for i, f in enumerate(files)}
+    for n, ch in enumerate(book.chapters()):
+        words = ch.words()
+        expect = format_duration(words / WORDS_PER_SECOND)
+        al = book.store.alignment(ch)
+        if book.store.no_audio(ch):
+            where, length, how, timed = "marked as not narrated", "", "", ""
+        elif not al or not al.span:
+            where, length, how, timed = "not matched", "", "", ""
+        elif al.method.startswith(("tts", "text")):
+            where, length, how, timed = "AbridgeIt's own narration", "", "", ""
+        else:
+            paths = book.resolve_audio(al.files)
+            where = "; ".join(f"file {index.get(paths[s.file].resolve(), -1) + 1} {clock(s.start)}–{clock(s.end)}"
+                              for s in al.span)
+            seconds = sum(s.length for s in al.span)
+            length = format_duration(seconds)
+            if words and not 0.6 < seconds * WORDS_PER_SECOND / words < 1.6:
+                length += " ⚠"
+            how = al.located or "?"
+            body = [s for s in al.sentences if s.kind != "note"]
+            timed = f"{sum(s.start is not None for s in body) / max(1, len(body)):.0%}"
+        title = ch.title.replace("|", "/")
+        out.append(f"| {n + 1} | {title} | {words:,} | {where} | {length} | {expect} | {how} | {timed} |")
+    out += ["", "Found by: " + "; ".join(f"{k} = {v}" for k, v in _HOW.items()) + ".", "", "## Unmatched audio", ""]
+    if not gaps:
+        out.append("None: every long stretch of narration is matched to text.")
+    for n, g in enumerate(gaps):
+        s = int(round(g.seconds))
+        out += [f"### {n + 1}. {s // 60} min {s % 60:02d} s {g.where}",
+                f"- At {clock(g.start)}–{clock(g.end)} into the whole audiobook ("
+                + "; ".join(f"file {s.file + 1} {clock(s.start)}–{clock(s.end)}" for s in g.segments) + ")",
+                f"- Words heard: {g.words if g.words is not None else 'not transcribed'}"]
+        if g.printed:
+            out.append("- Its words are printed in: " + ", ".join(g.printed))
+        if g.ignored:
+            out.append(f"- Ignored by the reader: {g.ignored}")
+        for label, said in zip(("Starts", "Middle", "Ends") if len(g.heard) == 3 else ("Heard",), g.heard):
+            out.append(f"- {label}: “{said}”")
+        out.append("")
+    hint = other_edition(book, active(gaps))
+    if hint:
+        out += ["", hint]
+    return "\n".join(out).rstrip() + "\n"
 
 
 def _find_printed(book: Book, gaps: list[Gap], words_in) -> None:

@@ -560,6 +560,24 @@ class SettingsDialog(QDialog):
             "files; one NarrateIt kept is used too."
             + (" <b>GOOGLE_API_KEY is set in the environment, and that wins over the key here.</b>" if env else "")))
         form.addRow("", _note("The key for an AI other than Claude is on the AI tab."))
+        # what AbridgeIt has sent to each paid voice this month, set by hand if it's out of step with Google
+        from ..speech import usage
+        from ..speech.engines import REGISTRY
+        self.usage_spins = {}
+        for e in REGISTRY.values():
+            if e.paid:
+                spin = _spin(0, 2_000_000_000, usage.used(e.id), " characters", 1000)
+                spin.setGroupSeparatorShown(True)
+                spin.setToolTip(f"Characters sent to {e.short or e.label} in {usage.month_name()}, as AbridgeIt "
+                                "counts them (asked about before each job). Set it to Google's figure if the key "
+                                "was used elsewhere or the count is off.")
+                self.usage_spins[e.id] = (spin, spin.value())
+                form.addRow(f"{e.short or e.label} in {usage.month_name()}", spin)
+        form.addRow("", _note(
+            "Counted as AbridgeIt sends text to these voices, and asked about before each job that would use "
+            + " or ".join(f"{e.short or e.label}" for e in REGISTRY.values() if e.paid)
+            + ". Chirp 3 HD's first 1,000,000 characters each month are free. Google's billing page (or the "
+              "Text-to-Speech API's metrics) has the true figure: set it here if they differ."))
         page = _page(form)
         for lbl in page.findChildren(QLabel):
             lbl.setOpenExternalLinks(True)
@@ -579,6 +597,12 @@ class SettingsDialog(QDialog):
             self.google_result.setText(f"<b>That didn't work.</b> {e}")
         finally:
             QApplication.restoreOverrideCursor()
+
+    def _save_usage(self):
+        from ..speech import usage
+        for engine, (spin, before) in getattr(self, "usage_spins", {}).items():
+            if spin.value() != before:
+                usage.set_used(engine, spin.value())
 
     def _save_google_key(self):
         from ..speech import credentials
@@ -609,6 +633,7 @@ class SettingsDialog(QDialog):
         s.tts_voices_path = self.tts_voices.text().strip()
         s.tts_provider = self.tts_provider.currentData() or ""
         self._save_google_key()
+        self._save_usage()
         s.import_mode = self.mode.currentData()
         s.dict_pause = self.dict_pause.isChecked()
         s.theme = self.theme.currentText()

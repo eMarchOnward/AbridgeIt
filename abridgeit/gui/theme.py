@@ -1,7 +1,7 @@
 """Colour themes. "Sand" (the default) is the Osaka Jade palette from video_metadata_tools."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 DEFAULT_THEME = "Sand"
 SERIF = "Georgia"
@@ -28,6 +28,17 @@ class Theme:
     reader_text: str
     highlight: str     # sentence being spoken
     bridge: str        # bridge text (not the author's words)
+    reader_muted: str = ""       # secondary text on the reading page, if not muted
+    reader_accent: str = ""      # links and marks there, if not accent
+    title: str = ""              # the library's big titles, if not text
+
+    @property
+    def page_muted(self) -> str:
+        return self.reader_muted or self.muted
+
+    @property
+    def page_accent(self) -> str:
+        return self.reader_accent or self.accent
 
 
 THEMES: dict[str, Theme] = {t.name: t for t in [
@@ -67,33 +78,89 @@ READING_THEMES = {
                    "muted": "#615E56", "accent": "#8C5A3C", "warn": "#9C3B2A"},
     "Oatmeal": {"bg": "#EFECE4", "surface": "#E4E0D5", "border": "#CCC6B8", "text": "#2E2C28",
                 "muted": "#6B665D", "accent": "#526478"},
+    # aged paper: the page keeps its own colour (page: as bg), and brown text cuts the blue light
+    "Warm Sepia": {"bg": "#F4ECD8", "surface": "#EADFC6", "border": "#D3C4A3", "text": "#3B3228",
+                   "muted": "#74675A", "accent": "#8B5A2B", "warn": "#9C3B2A", "page": "bg"},
 }
 
 
 def _reading_theme(name: str, p: dict) -> Theme:
     bg, surface, border, text, muted, accent = (p[k].lower() for k in
                                                 ("bg", "surface", "border", "text", "muted", "accent"))
-    reader_bg = _mix(bg, "#ffffff", 0.25)
+    reader_bg = bg if p.get("page") == "bg" else _mix(bg, "#ffffff", 0.25)
     return Theme(name, False, bg=bg, header=_mix(bg, surface, 0.6), surface=surface,
                  hover=_mix(surface, border, 0.4), border=border, text=text, muted=muted, accent=accent,
                  accent_hover=_mix(accent, "#ffffff", 0.15), accent_text=_mix(bg, "#ffffff", 0.5),
                  selection=_mix(surface, border, 0.7), warn=p.get("warn", "#9a4f1f").lower(), ok="#2e6b3f",
-                 reader_bg=reader_bg, reader_text=_mix(text, "#000000", 0.1),
+                 reader_bg=reader_bg, reader_text=text if p.get("page") == "bg" else _mix(text, "#000000", 0.1),
                  highlight=_mix(reader_bg, accent, 0.18), bridge=_mix(muted, text, 0.15))
 
 
 THEMES.update({name: _reading_theme(name, p) for name, p in READING_THEMES.items()})
 
 
+def _contrast(a: str, b: str) -> float:
+    def lum(h: str) -> float:
+        c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _solar_theme(name: str, bg: str, bg1: str, bg2: str, dim: str, fg: str, strong: str,
+                 blue: str, yellow: str, orange: str, green: str) -> Theme:
+    """A Solarized-style light scheme: bg (the page), bg1 (raised), bg2 (borders), dim (comments), fg (text),
+    strong (emphasised text) and four of its accents."""
+    border = _mix(bg1, bg2, 0.8)
+    step = 0.0
+    while _contrast(_mix(blue, strong, step), bg) < 4.5 and step < 0.6:     # readable text on the buttons
+        step += 0.05
+    blue = _mix(blue, strong, step)
+    return Theme(name, False, bg=bg, header=_mix(bg, bg1, 0.7), surface=_mix(bg, bg1, 0.45),
+                 hover=_mix(bg1, bg2, 0.35), border=border, text=fg, muted=_mix(fg, dim, 0.55),
+                 accent=blue, accent_hover=_mix(blue, "#ffffff", 0.15), accent_text=bg, selection=_mix(bg1, bg2, 0.6),
+                 warn=orange, ok=green, reader_bg=bg, reader_text=_mix(fg, strong, 0.5),
+                 highlight=_mix(bg, yellow, 0.22), bridge=_mix(fg, dim, 0.45))
+
+
+# OKSolar (meat.io/oksolar) and Selenized (github.com/jan-warchol/selenized), light variants
+THEMES["OKSolar Light"] = _solar_theme(
+    "OKSolar Light", bg="#fbf7ef", bg1="#f1e9d2", bg2="#dcd3bb", dim="#98a8a8", fg="#657377", strong="#093946",
+    blue="#2b90d8", yellow="#ac8300", orange="#d56500", green="#819500")
+# Its own text is faint at the size of menus and lists: darker there, the same on the reading page
+_ok = THEMES["OKSolar Light"]
+THEMES["OKSolar Light"] = replace(
+    _ok, text="#2a4850", muted="#516267", accent="#1a628f", accent_hover="#2176ac", warn="#9e4b00", ok="#586600",
+    title="#43606a", reader_muted=_ok.muted, reader_accent=_ok.accent)
+THEMES["Selenized Light"] = _solar_theme(
+    "Selenized Light", bg="#fbf3db", bg1="#ece3cc", bg2="#d5cdb6", dim="#909995", fg="#53676d", strong="#3a4d53",
+    blue="#0072d4", yellow="#ad8900", orange="#c25d1e", green="#489100")
+
+# Flexoki (stephango.com/flexoki), light: paper, its base greys and the 600 accents; text in base-850, softer
+# than its ink black (#100f0f), which read too stark
+THEMES["Flexoki Light"] = Theme(
+    "Flexoki Light", False, bg="#fffcf0", header="#f2f0e5", surface="#f7f5ea", hover="#e6e4d9",
+    border="#dad8ce", text="#343331", muted="#6f6e69", accent="#24837b", accent_hover="#1c6c66",
+    accent_text="#fffcf0", selection="#e6e4d9", warn="#bc5215", ok="#66800b",
+    reader_bg="#fffcf0", reader_text="#343331", highlight="#faeec6", bridge="#6f6e69")
+
+
 def mark_color(t: Theme, chosen: str = "") -> str:
     """The colour that marks what's being spoken (margin bar, underline, the lines beside bridges and quotes):
     the one chosen in Aa → Accent colour, else the theme's accent toned down towards the page."""
-    return chosen or _mix(t.accent, t.reader_bg, 0.35)
+    return chosen or _mix(t.page_accent, t.reader_bg, 0.35)
 
 
 def highlight_color(t: Theme, chosen: str = "") -> str:
     """A highlighter's pale wash of that colour."""
     return _mix(chosen, t.reader_bg, 0.78) if chosen else t.highlight
+
+
+def css_family(name: str) -> str:
+    """A font family for a page's style, quoted: unquoted, Qt reads some names wrongly ("Sitka Text" became
+    "Sitka 65", and the page fell back to Tahoma)."""
+    return '"' + name.replace('"', "").replace("'", "&#39;").replace("<", "").replace(">", "") + '"'
 
 
 def get(name: str) -> Theme:
@@ -106,10 +173,10 @@ QWidget {{ background: {t.bg}; color: {t.text}; font-family: "Segoe UI"; font-si
 QToolTip {{ background: {t.surface}; color: {t.text}; border: 1px solid {t.border}; }}
 #Header {{ background: {t.header}; border-bottom: 1px solid {t.border}; }}
 #Header QLabel {{ background: transparent; }}
-#AppTitle {{ font-family: {SERIF}; font-size: 20pt; font-style: italic; font-weight: bold; }}
+#AppTitle {{ color: {t.title or t.text}; font-family: {SERIF}; font-size: 20pt; font-style: italic; font-weight: bold; }}
 #AppSubtitle {{ color: {t.accent}; font-size: 9pt; letter-spacing: 1px; }}
 #RootLabel {{ color: {t.muted}; font-size: 9pt; }}
-#BookTitle {{ font-family: {SERIF}; font-size: 15pt; font-weight: bold; background: transparent; }}
+#BookTitle {{ color: {t.title or t.text}; font-family: {SERIF}; font-size: 15pt; font-weight: bold; background: transparent; }}
 #DetailTitle {{ font-family: {SERIF}; font-size: 18pt; font-weight: bold; background: transparent; }}
 #PlayerTitle {{ font-family: {SERIF}; font-size: 14pt; font-weight: bold; background: transparent; }}
 #Meta, #DropHint, #Empty {{ color: {t.muted}; background: transparent; }}

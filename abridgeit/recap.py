@@ -409,6 +409,15 @@ def _without(data: dict, bad: list[str]) -> dict:
 
 def make(book: Book, opt: sm.Options, progress: sm.Progress = lambda *_: None,
          should_stop: Callable[[], bool] = lambda: False, fresh: str = "") -> dict:
+    """fresh: "writing" writes the whole-book recap anew, "all" reads everything again. The prompts it asks
+    are kept in summary/prompts.json (prompt_record)."""
+    from .prompt_record import recording
+    with recording(sm.folder(book) / "prompts.json"):
+        return _make(book, opt, progress, should_stop, fresh)
+
+
+def _make(book: Book, opt: sm.Options, progress: sm.Progress = lambda *_: None,
+          should_stop: Callable[[], bool] = lambda: False, fresh: str = "") -> dict:
     """fresh: "writing" writes the whole-book recap anew, "all" reads everything again."""
     store, root = book.store, sm.folder(book)
     if fresh == "all":
@@ -606,3 +615,17 @@ def from_player(book: Book, s: dict) -> int | None:
             if done <= reached * size + 1:
                 n = i + 1
     return n
+
+
+def entries(book: Book, s: dict) -> list[dict]:
+    """The people, places and terms as known where the reader has said they've read to (by the player's place if
+    they haven't said), for a double-clicked word: nothing from later in the book."""
+    n = through(book, s)
+    if n is None:
+        n = from_player(book, s) or 0
+    st = state(s["parts"], n)
+    out = [{"name": c["name"], "aliases": [a for a in c.get("aliases", []) if a], "kind": "character",
+            "def": c.get("who", "")} for c in st["characters"].values() if c.get("name") and c.get("who")]
+    out += [{"name": t["name"], "kind": "term", "def": t.get("what", "")}
+            for t in st["terms"].values() if t.get("name") and t.get("what")]
+    return out

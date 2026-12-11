@@ -262,10 +262,10 @@ class Pronouncer:
         pronunciations."""
         if self._phoneme_re is None:
             return []
-        out = {}
+        out = {}            # once per word whatever its capitals: Google turns down "Concestor" with "concestor"
         for m in self._phoneme_re.finditer(text):
-            out.setdefault(m.group(0), self.phonemes[m.group(0).lower()])
-        return list(out.items())
+            out.setdefault(m.group(0).lower(), (m.group(0), self.phonemes[m.group(0).lower()]))
+        return list(out.values())
 
     @staticmethod
     def _pattern(words):

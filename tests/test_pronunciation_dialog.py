@@ -130,3 +130,27 @@ def test_fixes_are_saved_to_a_new_dictionary_named_for_the_book_or_one_there_is(
     dlg.save_btn.click()
     assert "Kanishka = /kəˈnɪʃkə/" in (folder / "India.txt").read_text(encoding="utf-8")
     assert book.dictionaries == [str(folder / "India.txt"), str(made)]
+
+
+def test_the_chapter_list_fills_the_window_until_words_are_found(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    from abridgeit.bridge_words import Word
+    from abridgeit.gui import pronunciation_dialog as pd
+    from abridgeit.settings import Settings
+    book = _book(tmp_path)
+    book.genre, book.voices = "nonfiction", {}
+    dlg = pd.PronunciationDialog(book, Settings.load(), None)
+    dlg.source.setCurrentIndex(dlg.source.findData("chapters"))
+    dlg.show()
+    app.processEvents()
+    assert dlg.chapter_list.height() > 300
+    shot = os.environ.get("ABRIDGEIT_SHOTS")
+    if shot:
+        dlg.grab().save(os.path.join(shot, "pron_before.png"))
+    dlg._asked = 1
+    dlg._found([Word("Ashoka", 2, "Ashoka ruled.", ipa="əˈʃoʊkə", respelling="uh SHOH kuh")], "")
+    app.processEvents()
+    assert dlg.chapter_list.height() <= 170 and dlg.table.height() > 200
+    if shot:
+        dlg.grab().save(os.path.join(shot, "pron_after.png"))
+    dlg.close()

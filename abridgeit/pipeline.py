@@ -79,7 +79,7 @@ def prepare_chapter(book: Book, ch: Chapter, progress: Progress = _noop,
             return [w for w in book_heard
                     if any(w.file == seg.file and seg.start - 0.5 <= w.start < seg.end for seg in span)]
         out, total, done = [], sum(x.length for x in span), 0.0
-        for seg in span:
+        for seg in _file_chunks(span, lengths):
             def sub(frac, seg=seg, done=done):
                 progress(f"Transcribing the chapter's audio ({total / 60:.0f} min)…",
                          0.05 + 0.35 * (done + frac * seg.length) / total)
@@ -109,6 +109,10 @@ def prepare_chapter(book: Book, ch: Chapter, progress: Progress = _noop,
         rate = match_rate(body, heard)
         if rate < MIN_MATCH:
             problem = f"only {rate:.0%} of its words were heard in {_describe(span, files)}"
+        elif how == "title" and (own := _own_part(book, ch, body, span, heard, lengths, rate)):
+            # the audio so titled holds other chapters too ("Part 3: Rodents" = its opening and its tales)
+            span, heard, how = *own, "within"
+            rate = match_rate(body, heard)
 
     if rate < GOOD_MATCH and book_heard is not None:
         # Backup: all the chapter's words together, rather than its opening and closing ones (which can be
@@ -167,6 +171,79 @@ def prepare_chapter(book: Book, ch: Chapter, progress: Progress = _noop,
     store.save_alignment(ch, al)
     _time_versions(book, ch, al, progress, should_stop)
     return al
+
+
+OVERLONG = 1.6                  # audio with this many times a chapter's words may hold other chapters as well
+
+
+def _file_chunks(span: list[Segment], lengths: list[float]) -> list[Segment]:
+    """Whole files cut up as book_transcript cuts them, so that neither transcribes what the other has."""
+    out: list[Segment] = []
+    for s in span:
+        if s.start > 0.5 or s.end < lengths[s.file] - 0.5 or s.length <= BOOK_CHUNK:
+            out.append(s)
+            continue
+        t = 0.0
+        while t < lengths[s.file]:
+            out.append(Segment(s.file, t, min(lengths[s.file], t + BOOK_CHUNK)))
+            t += BOOK_CHUNK
+    return out
+
+
+def _own_part(book: Book, ch: Chapter, body: list[Sent], span: list[Segment], heard: list[Word],
+              lengths: list[float], rate: float) -> tuple[list[Segment], list[Word]] | None:
+    """The part of its titled audio that a chapter is read in, and its words, when that audio also holds
+    other chapters; None if it doesn't. (Audio that's long for another reason, such as text the EPUB
+    doesn't print, stays the chapter's own.)"""
+    from .align import match_rate
+    from .audio_gaps import _grams
+    words = [w for s in body for w, _ in norm_words(s.text)]
+    if len(heard) < OVERLONG * len(words) + 100:
+        return None
+    for find in (locate.by_words, locate.by_votes):
+        part = find(words, heard, lengths)
+        if not part:
+            continue
+        # the titled audio's own beginning or end, if it's that near
+        if part[0].file == span[0].file and part[0].start - span[0].start < 10:
+            part[0].start = span[0].start
+        if part[-1].file == span[-1].file and span[-1].end - part[-1].end < 10:
+            part[-1].end = span[-1].end
+        inside = [w for w in heard if any(w.file == p.file and p.start <= w.start < p.end for p in part)]
+        if match_rate(body, inside) >= max(MIN_MATCH, rate - 0.1):
+            break
+    else:
+        return None
+    kept = {id(w) for w in inside}
+    rest = _grams([t for w in heard if id(w) not in kept for t, _ in norm_words(w.w)])
+    for c in book.chapters():
+        if c.path == ch.path:
+            continue
+        own = _grams([t for s in chapter_sentences(c.path.read_text(encoding="utf-8"))
+                      if s.kind != "note" for t, _ in norm_words(s.text)])
+        if len(own) >= 100 and len(own & rest) >= 0.4 * len(own):
+            return part, inside
+    return None
+
+
+def swallows_others(book: Book, ch: Chapter) -> bool:
+    """The chapter was given, by its title, audio that's mostly other chapters' (from before _own_part).
+    Not for chapters abridged since: their cuts would go."""
+    store = book.store
+    al = store.alignment(ch)
+    if not al or not al.span or al.located != "title" or store.versions(ch):
+        return False
+    ours = {al.files[s.file]: s for s in al.span}
+    shared = 0.0
+    for c in book.chapters():
+        other = store.alignment(c) if c.path != ch.path else None
+        if other is None or other.located == "title":
+            continue
+        for s in other.span:
+            o = ours.get(other.files[s.file])
+            if o:
+                shared += max(0.0, min(s.end, o.end) - max(s.start, o.start))
+    return shared > 0.4 * sum(s.length for s in al.span)
 
 
 def found_better(book: Book, ch: Chapter, parts) -> bool:
@@ -393,11 +470,14 @@ def abridge_chapter(book: Book, chapter: Chapter, keep_percent: int,
     levels = {s.para: paras[s.para].level for s in sents if s.kind == "heading" and s.para < len(paras)
               and paras[s.para].kind == "heading" and paras[s.para].text == s.text}
     general = Settings.load().abridge_instructions
-    plan = make_plan(sents, keep_percent, st, voice, genre=book.genre, instructions=book.instructions,
-                     general_instructions=general,
-                     book=book.title, author=book.author,
-                     context=chapter_context(book, chapter), model=claude_model, chapter=chapter.path.stem,
-                     log=book.store.log_usage, levels=levels, listening=book.for_listening)
+    from .prompt_record import recording
+    with recording(book.store.prompts_path(chapter, keep_percent)):
+        plan = make_plan(sents, keep_percent, st, voice, genre=book.genre, kind=book.kind,
+                         instructions=book.instructions, general_instructions=general,
+                         book=book.title, author=book.author,
+                         context=chapter_context(book, chapter), model=claude_model, chapter=chapter.path.stem,
+                         log=book.store.log_usage, levels=levels, listening=book.for_listening,
+                         who=_who(book, chapter))
     _stop_check(should_stop)
 
     if al.method.startswith("whisper"):
@@ -408,12 +488,21 @@ def abridge_chapter(book: Book, chapter: Chapter, keep_percent: int,
 
     v = Version(keep_percent, plan.keep, [Bridge(**b) for b in plan.bridges], segments,
                 plan.kept_words, plan.total_words, model=claude_model or "default", style=st.name,
-                issues=plan.issues, genre=book.genre,
+                issues=plan.issues, genre=book.genre, kind=book.kind if book.genre != "fiction" else "",
                 instructions=reader_instructions(book.instructions, general))
     book.store.save_version(chapter, v, version_markdown(al, v))
     progress(f"Done: kept {plan.kept_words:,} of {plan.total_words:,} words ({plan.share:.0%})"
              + (f", {v.seconds / 60:.1f} min of audio." if v.segments else "."), 1.0)
     return v
+
+
+def _who(book: Book, chapter: Chapter) -> str:
+    """The glossary's names that this chapter is the first to mention, for its bridges ("" without one)."""
+    try:
+        from . import glossary
+        return glossary.for_chapter(book, chapter)
+    except Exception:  # noqa: BLE001 - an unreadable summary: the rules alone
+        return ""
 
 
 def refine_cuts(book: Book, al: Alignment, keep: list[list[int]], progress: Progress = _noop,

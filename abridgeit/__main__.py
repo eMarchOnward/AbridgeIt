@@ -1,13 +1,25 @@
 """Start the AbridgeIt GUI: python -m abridgeit"""
 import sys
+import threading
 
 
 APP_ID = "AbridgeIt.App"          # Windows taskbar identity; the shortcut carries the same one
 
 
+def warm_up() -> None:
+    """Load the sentence splitter. NLTK brings in SciPy and scikit-learn, several seconds' worth, which the first
+    narrated summary opened would otherwise wait for with its window frozen."""
+    try:
+        from .textprep import _punkt
+        _punkt()
+    except Exception:  # noqa: BLE001 - whatever needs it will try again, and say what's wrong
+        pass
+
+
 def main() -> int:
     from pathlib import Path
 
+    from PySide6.QtCore import QTimer
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
@@ -26,6 +38,7 @@ def main() -> int:
     theme.apply(app, settings.theme)
     window = MainWindow(settings)
     window.show()
+    QTimer.singleShot(300, lambda: threading.Thread(target=warm_up, daemon=True).start())
     return app.exec()
 
 

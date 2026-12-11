@@ -116,3 +116,36 @@ def test_footnotes_in_a_file_of_their_own(tmp_path):
     numbered = text.replace("*1", "1").replace("&#8224;", "2")            # endnotes at the back of the book stay there
     (chunk,) = read_chunks(_epub(tmp_path, [numbered + _paras(1), notes.replace("*1", "1").replace("&#8224;", "2")]))
     assert not [s for s in chapter_sentences(chunk.text) if s.kind == "note"]
+
+
+def test_ignoring_a_stretch_and_the_report(tmp_path, monkeypatch):
+    from abridgeit import audio_gaps
+    from abridgeit.store import Alignment, Sentence
+    book = _book(tmp_path)
+    audio = tmp_path / "book.mp3"
+    audio.write_bytes(b"")
+    monkeypatch.setattr(audio_gaps, "duration", lambda f: 600.0)
+    import abridgeit.audio as audio_mod
+    monkeypatch.setattr(audio_mod, "duration", lambda f: 600.0)
+    book.audio_files = [audio]
+    ch = book.chapters()[0]
+    book.store.set_no_audio([ch], False)
+    book.store.save_alignment(ch, Alignment([str(audio)], [Segment(0, 0.0, 500.0)],
+                                            [Sentence(0, 0, "Old text.", "text", 0, 1.0, 2.0)], "whisper-tiny.en", 0, "title"))
+    gap = lambda a, b: Gap(a, b, [Segment(0, a, b)], "after “Book”", 300, "thanks for listening",
+                           heard=["thanks for listening", "middle", "the end"])
+    credits = gap(500, 600)
+    audio_gaps.ignore(book, credits, "Credits or music")
+    assert credits.ignored == "Credits or music"
+    again = [gap(503, 598), gap(100, 200)]                  # matched again: the ends moved a little
+    audio_gaps._mark_ignored(book, again)
+    assert again[0].ignored == "Credits or music" and not again[1].ignored
+    assert audio_gaps.active(again) == [again[1]]
+    audio_gaps.ignore(book, again[0], "")                   # not ignored any more
+    assert book.store.ignored_gaps() == [] and not again[0].ignored
+
+    audio_gaps.ignore(book, again[0], "Credits or music")
+    text = audio_gaps.report(book, again)
+    assert "| 1 | Book |" in text and "file 1 0:00:00–0:08:20" in text and "⚠" in text and "| title |" in text
+    assert "Ignored by the reader: Credits or music" in text and "- Ends: “the end”" in text
+    assert "## Unmatched audio" in text and "book.mp3" in text

@@ -20,6 +20,7 @@ Times are seconds within an audio file; `file` indexes the book's audio file lis
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
@@ -79,7 +80,7 @@ class Alignment:
     sentences: list[Sentence]
     method: str = ""
     created: float = field(default_factory=time.time)
-    located: str = ""                     # how the chapter was found: title, words, votes or neighbours
+    located: str = ""                     # how the chapter was found: title, within (part of the audio so titled), words, votes or neighbours
 
     @classmethod
     def from_json(cls, d: dict) -> "Alignment":
@@ -110,13 +111,14 @@ class Version:
     issues: list[str] = field(default_factory=list)    # style rules the final plan still breaks
     genre: str = ""
     instructions: str = ""                # the reader's instructions in force when it was made
+    kind: str = ""                        # the kind of nonfiction it was abridged as (styles.NONFICTION_TYPES)
 
     @classmethod
     def from_json(cls, d: dict) -> "Version":
         return cls(d["keep_percent"], d["keep"], [Bridge(**b) for b in d.get("bridges", [])],
                    [Segment(**s) for s in d["segments"]], d.get("words_kept", 0), d.get("words_total", 0),
                    d.get("model", ""), d.get("created", 0), d.get("style", ""), d.get("issues", []),
-                   d.get("genre", ""), d.get("instructions", ""))
+                   d.get("genre", ""), d.get("instructions", ""), d.get("kind", ""))
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -141,8 +143,15 @@ class BookStore:
         self.state_path = self.root / "state.json"
 
     # state
+    def _peek(self) -> dict:
+        """The state, to read only (it's shared): read over and over (each chapter's active version, its
+        no-audio mark...), so it's kept until the file changes."""
+        from .filecache import memo
+        return memo(self.state_path, lambda: _read(self.state_path, {}) or {})
+
     def _state(self) -> dict:
-        return _read(self.state_path, {}) or {}
+        """A copy of the state, to change and save."""
+        return copy.deepcopy(self._peek())
 
     def _save_state(self, state: dict) -> None:
         _write(self.state_path, state)
@@ -179,12 +188,16 @@ class BookStore:
         (d / f"keep{v.keep_percent}.md").write_text(markdown, encoding="utf-8")
         self.set_active(ch, v.keep_percent)
 
+    def prompts_path(self, ch: Chapter, keep: int) -> Path:
+        """Where the prompts a version was made with are kept (prompt_record)."""
+        return self.chapter_dir(ch) / f"keep{keep}.prompts.json"
+
     def save_version_data(self, ch: Chapter, v: Version) -> None:
         """Rewrite a version's data (e.g. new segments) without touching its text or the active choice."""
         _write(self.chapter_dir(ch) / f"keep{v.keep_percent}.json", v.to_json())
 
     def delete_version(self, ch: Chapter, keep: int) -> None:
-        for ext in (".json", ".md", "_bridges.json"):
+        for ext in (".json", ".md", "_bridges.json", ".prompts.json"):
             (self.chapter_dir(ch) / f"keep{keep}{ext}").unlink(missing_ok=True)
         for clip in (self.chapter_dir(ch) / "bridges").glob(f"keep{keep}_b*.wav"):   # spoken bridges
             clip.unlink(missing_ok=True)
@@ -193,8 +206,8 @@ class BookStore:
             self.set_active(ch, rest[0] if rest else None)
 
     def active(self, ch: Chapter) -> int | None:
-        keep = self._state().get("active", {}).get(ch.path.stem)
-        return keep if keep in self.versions(ch) else None
+        keep = self._peek().get("active", {}).get(ch.path.stem)
+        return keep if isinstance(keep, int) and (self.chapter_dir(ch) / f"keep{keep}.json").is_file() else None
 
     def set_active(self, ch: Chapter, keep: int | None) -> None:
         state = self._state()
@@ -273,7 +286,7 @@ class BookStore:
 
     # chapters marked as not narrated: never looked for in the audio, read and abridged as text
     def no_audio(self, ch: Chapter) -> bool:
-        return ch.path.stem in self._state().get("no_audio", [])
+        return ch.path.stem in self._peek().get("no_audio", [])
 
     def set_no_audio(self, chapters: list[Chapter], value: bool) -> None:
         state = self._state()
@@ -292,6 +305,16 @@ class BookStore:
         state["audio_gaps"] = n
         self._save_state(state)
 
+    # stretches of audio the reader said to ignore (credits, an intro): [{"parts": [[file name, start, end]…],
+    # "reason": …}], by file name so they survive the audio being moved or matched again
+    def ignored_gaps(self) -> list[dict]:
+        return self._peek().get("ignored_gaps", [])
+
+    def set_ignored_gaps(self, gaps: list[dict]) -> None:
+        state = self._state()
+        state["ignored_gaps"] = gaps
+        self._save_state(state)
+
     def forget_text(self) -> None:
         """Forget everything about the book's chapters (its EPUB was removed or replaced)."""
         state = self._state()
@@ -303,7 +326,7 @@ class BookStore:
 
     # playback positions: seconds into the chapter as played, per chapter and mode ("full" or "keep60")
     def position(self, ch: Chapter, mode: str) -> float | None:
-        return self._state().get("positions", {}).get(f"{ch.path.stem}|{mode}")
+        return self._peek().get("positions", {}).get(f"{ch.path.stem}|{mode}")
 
     def save_position(self, ch: Chapter, mode: str, virtual_seconds: float,
                       fraction: float | None = None, finished: bool = False) -> None:
@@ -327,7 +350,7 @@ class BookStore:
     # places in books read without audio: the sentence at the top of the page, per chapter (the same sentence
     # in the full and the abridged text)
     def reading_place(self, ch: Chapter) -> int | None:
-        return self._state().get("reading", {}).get(ch.path.stem)
+        return self._peek().get("reading", {}).get(ch.path.stem)
 
     def save_reading_place(self, ch: Chapter, mode: str, sid: int, fraction: float) -> None:
         """The same as save_position, for text."""
@@ -343,7 +366,7 @@ class BookStore:
 
     # an archived book: kept, with its summary and everything else, but out of the library's way
     def is_archived(self) -> bool:
-        state = self._state()
+        state = self._peek()
         return bool(state.get("archived_on") or state.get("read_on"))       # read_on: its first name
 
     def set_archived(self, value: bool) -> None:
@@ -362,7 +385,7 @@ class BookStore:
     def progress(self, chapters: list[Chapter]) -> float | None:
         """How much of the book has been listened to or read, 0..1 (None: never opened). Chapters before
         the one you're on count as done; each chapter weighs by its words."""
-        state = self._state()
+        state = self._peek()
         last = state.get("last_chapter")
         if not last:
             return None
@@ -378,7 +401,7 @@ class BookStore:
 
     def speed(self) -> float | None:
         """This book's playback speed, if one was set while listening to it."""
-        v = self._state().get("speed")
+        v = self._peek().get("speed")
         return float(v) if v else None
 
     def set_speed(self, rate: float) -> None:
@@ -393,7 +416,7 @@ class BookStore:
         self._save_state(state)
 
     def last_played(self) -> float:
-        return float(self._state().get("last_played") or 0)
+        return float(self._peek().get("last_played") or 0)
 
     def clear_positions(self, ch: Chapter) -> None:
         """Start the chapter over: forget its positions in every mode."""
@@ -405,7 +428,7 @@ class BookStore:
 
     def matched_all(self) -> bool:
         """Every chapter has been looked for in the audio (some may not be narrated)."""
-        return bool(self._state().get("matched_all"))
+        return bool(self._peek().get("matched_all"))
 
     def set_matched_all(self, value: bool = True) -> None:
         state = self._state()
@@ -422,15 +445,15 @@ class BookStore:
             not (self.chapter_dir(c) / "alignment.json").exists() and not self.no_audio(c) for c in chapters)
 
     def last_chapter(self) -> str | None:
-        return self._state().get("last_chapter")
+        return self._peek().get("last_chapter")
 
     def last_mode(self) -> str:
         """"abridged" or "full": the mode the book was last played in."""
-        return self._state().get("last_mode", "")
+        return self._peek().get("last_mode", "")
 
     def chapter_mode(self, ch: Chapter) -> str:
         """"abridged" or "full": the mode this chapter was last played in ("" if never)."""
-        return self._state().get("chapter_modes", {}).get(ch.path.stem, "")
+        return self._peek().get("chapter_modes", {}).get(ch.path.stem, "")
 
 
 # ---------------------------------------------------------------- abridged markdown

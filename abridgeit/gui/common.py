@@ -196,6 +196,20 @@ def icon(kind: str, color: str, size: int = 22):
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(QRectF(s * .16, s * .16, s * .46, s * .46))
         p.drawLine(QPointF(s * .57, s * .57), QPointF(s * .84, s * .84))
+    elif kind in ("expand", "shrink"):
+        # two diagonal arrows: pointing out to the corners (expand), or in to the middle (shrink)
+        pen = QPen(c, s * .09)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        for d in (1, -1):
+            out, mid = s * (.5 + d * .34), s * (.5 + d * .09)
+            tip, tail = (out, mid) if kind == "expand" else (mid, out)
+            head = s * .22 * (d if kind == "shrink" else -d)
+            # from the top right corner to the bottom left one: y runs opposite to x
+            p.drawLine(QPointF(tail, s - tail), QPointF(tip, s - tip))
+            p.drawLine(QPointF(tip, s - tip), QPointF(tip + head, s - tip))
+            p.drawLine(QPointF(tip, s - tip), QPointF(tip, s - tip - head))
     elif kind == "summary":
         # a four-pointed star (✦)
         path = QPainterPath()

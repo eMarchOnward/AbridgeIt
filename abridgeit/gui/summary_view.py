@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QSizePolicy, QSlider, QSplitter, QTextBrowser, QTextEdit, QVBoxLayout, QWidget)
 
 from .. import bridge_audio, recap, skipsilence, summary as sm, summary_audio as sa, summary_doc as sd, voices
-from .. import booknotes as bn, summary_export
+from .. import booknotes as bn, paid_voice, summary_export
 from ..audiotools import Stopped
 from ..library import Book
 from ..settings import Settings
@@ -376,8 +376,11 @@ class SummaryDialog(QDialog):
         elif self.what.currentData() == "both":
             e["dollars"] += 0.30
         who = voices.describe(voices.profile(self.book, Settings.load(), "narrator"))
+        self.summary_words = e["summary"] + (1100 if self.what.currentData() == "both" else 0)
+        paid = paid_voice.engine(self.book, Settings.load(), "narrator")
         self.speak.setText(f"Also narrate it with {who} (about {sa.estimate(e['summary'])[1]} minutes more, "
-                           "no cost)")
+                           + (f"about {self.summary_words * paid_voice.CHARS_PER_WORD:,} characters of "
+                              f"{paid.short or paid.label})" if paid else "no cost)"))
         if brief and self.redo:
             self.cost.setText(f"A brief is written from the summary this book has: roughly $0.30 {_price_note(False)}, "
                               "and a minute.")
@@ -593,6 +596,7 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         self.menu.addAction("Copy as Markdown", self._copy_markdown)
         self.menu.addAction("Export as EPUB…", self._export_epub)
         self.menu.addAction("Export as audiobook…", self._export_audio)
+        self.menu.addAction("Prompts used…", self._show_prompts)
         self.menu.addSeparator()
         self.menu.addAction("Delete summary…", self._delete)
         more.setMenu(self.menu)
@@ -961,9 +965,9 @@ class SummaryWindow(ReadingOptions, QMainWindow):
         t, st, s = th.get(self.settings.theme), self.settings, self.data
         size, lh = st.reader_font_size, st.reader_line_height
         p = f"margin-top:0; margin-bottom:{size * .8:.0f}px; line-height:{lh}%;"
-        small = f"color:{t.muted}; font-size:{size * .72:.1f}pt;"
-        out = [f"<html><body style='font-family:{escape(st.reader_font)}; font-size:{size}pt; color:{t.reader_text};'>"
-               f"<style>a {{ color:{t.accent}; text-decoration:none; }}</style>"]
+        small = f"color:{t.page_muted}; font-size:{size * .72:.1f}pt;"
+        out = [f"<html><body style='font-family:{th.css_family(st.reader_font)}; font-size:{size}pt; color:{t.reader_text};'>"
+               f"<style>a {{ color:{t.page_accent}; text-decoration:none; }}</style>"]
 
         n_item = 0
 
@@ -1254,11 +1258,24 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             self._follow(True)
 
     def eventFilter(self, obj, e):
-        if obj is self.page.viewport() and e.type() == QEvent.MouseButtonRelease and self.track \
+        if obj is self.page.viewport() and e.type() == QEvent.MouseButtonRelease and self.data \
                 and e.button() == Qt.LeftButton and e.modifiers() & Qt.AltModifier:
             pos = self.page.cursorForPosition(e.position().toPoint()).position()
             known = [(p, n) for n, p in enumerate(self.at) if p >= 0]
             i = bisect.bisect_right(known, (pos, len(self.at))) - 1
+            if i >= 0 and not self.track:
+                # Not narrated in full (or narrated before the summary was rewritten): only its excerpts play,
+                # from the audiobook
+                k = self.items[known[i][1]].excerpt
+                if k >= 0 and self.playable[k]:
+                    if k != self.playing:
+                        self._play(k)
+                    else:
+                        self._engine().play()
+                elif self.narrate_btn.isVisible():
+                    self.what.setText("Only the quotes play until the summary is narrated: "
+                                      f"{self.narrate_btn.text().rstrip('…')} first")
+                return True
             if i >= 0:
                 n = known[i][1]
                 self._play_item(n)
@@ -1501,7 +1518,15 @@ class SummaryWindow(ReadingOptions, QMainWindow):
 
     # ------------------------------------------------------------ narration
     def _narrate(self):
-        who = voices.describe(voices.profile(self.book, Settings.load(), "narrator"))
+        from .paid_question import confirm
+        s = Settings.load()
+        who = voices.describe(voices.profile(self.book, s, "narrator"))
+        info = paid_voice.engine(self.book, s, "narrator")
+        if info is not None:            # a voice that charges: the month so far and this job's share
+            name = "the recap" if self.fiction else "the brief" if self.brief else "the summary"
+            if confirm(self, info, paid_voice.summary_chars(self.book, self.items, s), f"Narrating {name} with {who}"):
+                self.narrate_requested.emit(self.book, self.items)
+            return
         was = sa.voice(self.book)
         speech, work = sa.estimate(sa.words(self.book, self.items))
         kept = " Parts already spoken in this voice are kept." if sa.started(self.book) else ""
@@ -1551,6 +1576,14 @@ class SummaryWindow(ReadingOptions, QMainWindow):
             self._rerender()
 
     # ------------------------------------------------------------ menu
+    def _show_prompts(self):
+        """What Claude was asked to make this summary or recap (summary/prompts.json)."""
+        from .prompts_dialog import show_prompts
+        if self.book is not None:
+            what = "recap" if self.book.genre == "fiction" else "summary"
+            show_prompts(self, f"Prompts used: {self.book.display_title}",
+                         [(f"The {what}", sm.folder(self.book) / "prompts.json")])
+
     def _export(self):
         name = re.sub(r'[<>:"/\\|?*]+', "", self.book.display_title) + (" - Recap.md" if self.fiction else " - Summary.md")
         path, _ = QFileDialog.getSaveFileName(self, "Export summary", name, "Markdown (*.md)")

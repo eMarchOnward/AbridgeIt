@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QPoint, Qt, QThread, QUrl, Signal
 from PySide6.QtWidgets import QApplication, QFrame, QTextBrowser, QVBoxLayout
 
+from ..glossary import LABEL
 from .. import bridge_audio, dictionary, pronounce
 from ..library import Book
 from . import theme as th
@@ -74,7 +75,7 @@ class WordPopup(QFrame):
             from .. import summary as sm
             try:
                 text, a, b = context or (word, 0, len(word))
-                self.term = sm.term_at(sm.load_terms(book), text, a, b)
+                self.term = sm.term_at(sm.lookup_entries(book), text, a, b)
             except Exception:  # noqa: BLE001 - no summary (or an unreadable one): the dictionary alone
                 self.term = None
         if dictionary.available():
@@ -123,8 +124,10 @@ class WordPopup(QFrame):
             html.append(f"<p class='m'>{escape(self.status)}</p>")
         if self.term:                                  # the book's own sense first
             html.append(f"<div style='background: {t.selection}; border-radius: 6px; padding: 6px 8px; margin: 4px 0 10px 0'>"
-                        f"<span class='m' style='font-size: 8pt'>KEY TERM IN THIS BOOK</span><br>"
-                        f"<b>{escape(self.term.get('name', ''))}</b>: {escape(self.term.get('def', ''))}</div>")
+                        f"<span class='m' style='font-size: 8pt'>{LABEL.get(self.term.get('kind', 'term'), 'KEY TERM')} IN THIS BOOK</span><br>"
+                        f"<b>{escape(self.term.get('name', ''))}</b>: {escape(self.term.get('def', ''))}"
+                        + (" <span class='m'>(Not from the book.)</span>" if self.term.get("outside") else "")
+                        + "</div>")
         # definitions
         if not dictionary.available():
             html.append("<p>No dictionary yet. <b>Settings → General → Dictionary</b> downloads English "

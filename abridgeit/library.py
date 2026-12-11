@@ -13,10 +13,12 @@ path, size and modified time, and the book reports files that went missing or ch
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import shutil
 import time
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -59,6 +61,23 @@ def same_book(title_a: str, author_a: str, title_b: str, author_b: str) -> bool:
     return True
 
 
+_SMALL = {"the", "and", "of", "a", "an", "to", "in", "for", "on", "with", "how", "what", "why", "from", "book",
+          "unabridged", "abridged", "edition", "novel"}
+
+
+def looks_like(title: str, author: str, book: "Book") -> bool:
+    """Could files with this title and author be this book? Looser than same_book: dropping them on the book's
+    card says the user thinks so, and only a clear mismatch is questioned (no title shared word for word, or
+    authors with no name in common)."""
+    if not title or same_book(title, author, book.title, book.author):
+        return True
+    if author and book.author and not (author_tokens(author) & author_tokens(book.author)):
+        return False
+    words = lambda t: {w for w in title_key(t).split() if len(w) > 2 and w not in _SMALL}
+    a, b = words(title), words(book.title or book.folder.name)
+    return not a or not b or 2 * len(a & b) >= min(len(a), len(b))
+
+
 TEXT_DIR = "text"          # a book's own copy of its .txt/.md text (textbook.py)
 
 
@@ -78,7 +97,11 @@ class Chapter:
         return parts[1] if len(parts) > 1 else parts[0]
 
     def words(self) -> int:
-        """Words of the chapter's own text (its footnotes don't count)."""
+        """Words of the chapter's own text (its footnotes don't count); kept until the file changes."""
+        from .filecache import get
+        return get(self.path, "words", self._count_words)
+
+    def _count_words(self) -> int:
         from .notes import NOTE_LINE, strip_refs
         try:
             md = self.path.read_text(encoding="utf-8")
@@ -94,6 +117,7 @@ class Book:
     author: str = ""
     style: str = ""                      # abridgment style for this book; "" = the app setting
     genre: str = "nonfiction"            # "nonfiction" or "fiction": picks the prompt's guidance
+    kind: str = ""                       # for nonfiction, its type (styles.NONFICTION_TYPES); "" = General
     instructions: str = ""               # the reader's own instructions to Claude for this book
     for_listening: bool = False          # bridges are written to be heard (no asides in brackets, no and/or)
     default_keep: int = 0                # % for chapters without a target; 0 = the app setting
@@ -176,6 +200,12 @@ class Book:
             self.audio_files = files if all(files) else []
         else:
             self.audio_files = aud.find_audio(self.folder)
+        if getattr(self, "_relinked", False):
+            self._relinked = False
+            try:
+                self.save_meta()
+            except OSError:
+                pass
 
     def _check(self, link: dict) -> Path | None:
         p = Path(link["path"])
@@ -185,7 +215,11 @@ class Book:
             self.missing.append(link["path"])
             return None
         if link.get("size") and st.st_size != link["size"]:
-            self.changed.append(link["path"])
+            if _same_text(p, link):
+                link.update(_link(p))         # only a reader's bookmarks were added: keep the new size, no warning
+                self._relinked = True
+            else:
+                self.changed.append(link["path"])
         return p
 
     @property
@@ -313,6 +347,32 @@ class Book:
         self.refresh()
         return self.missing
 
+    def missing_under(self, folder: str) -> bool:
+        """Some missing linked file was somewhere in this folder."""
+        return any(_under(m, folder) is not None for m in self.missing)
+
+    def repoint(self, old: str, new: str) -> int:
+        """A folder moved (or is on another drive here): point each missing link that was in the old folder at
+        the same place in the new one, where the file is there. Returns how many were found."""
+        def moved(link: dict | None) -> dict | None:
+            if not link or link["path"] not in self.missing:
+                return None
+            rest = _under(link["path"], old)
+            p = Path(new) / rest if rest is not None else None
+            return _link(p) if p is not None and p.exists() else None
+        found = 0
+        if (link := moved(self.linked_epub)):
+            self.linked_epub, found = link, found + 1
+        if (link := moved(self.linked_text)):
+            self.linked_text, found = link, found + 1
+        for i, a in enumerate(self.linked_audio):
+            if (link := moved(a)):
+                self.linked_audio[i], found = link, found + 1
+        if found:
+            self.save_meta()
+            self.refresh()
+        return found
+
     # ------------------------------------------------------------ book.json
     # Several windows can hold their own copy of a book (the book page, the summary, the player). Each copy
     # remembers book.json as it last read or wrote it (_seen): saving writes only what this copy changed since,
@@ -323,6 +383,7 @@ class Book:
         self.title, self.author = meta.get("title", ""), meta.get("author", "")
         self.style = meta.get("style", "")
         self.genre = meta.get("genre", "nonfiction") or "nonfiction"
+        self.kind = str(meta.get("kind") or "")
         self.instructions = meta.get("instructions", "")
         self.for_listening = bool(meta.get("for_listening", False))
         self.default_keep = int(meta.get("default_keep", 0) or 0)
@@ -339,6 +400,7 @@ class Book:
 
     def _fields(self) -> dict:
         return {"title": self.title, "author": self.author, "style": self.style, "genre": self.genre,
+                "kind": self.kind,
                 "instructions": self.instructions, "for_listening": self.for_listening,
                 "default_keep": self.default_keep, "voices": self.voices, "added": self.added,
                 "divided": self.divided, "dictionaries": self.dictionaries, "output_folder": self.output_folder,
@@ -381,9 +443,14 @@ class Book:
         self._seen = copy.deepcopy(self._fields())
 
     def chapters(self) -> list[Chapter]:
-        if not self.chapters_dir.is_dir():
+        # asked for many times over (each library card, a few times): the file names are kept until the folder
+        # changes (adding, removing or renaming a chapter file changes the folder's time)
+        from .filecache import memo
+        d = self.chapters_dir
+        if not d.is_dir():
             return []
-        return [Chapter(p) for p in sorted(self.chapters_dir.glob("*.md"), key=aud.natural_key)]
+        names = memo(d, lambda: tuple(p.name for p in sorted(d.glob("*.md"), key=aud.natural_key)))
+        return [Chapter(d / n) for n in names]
 
     def abridged_count(self) -> int:
         store = self.store
@@ -406,26 +473,45 @@ class Book:
         included, and the rest in full; None if no chapter with audio is abridged. full: the whole
         audiobook's length. Also whether it's an estimate: bridges not spoken yet are timed from their words,
         at the pace of the book's spoken bridges (or a typical Kokoro pace if it has none)."""
+        import hashlib
         from . import bridge_audio
+        from .filecache import get
+        from .spoken_forms import load as spoken_forms
         store, saved, found = self.store, 0.0, False
         spoken, guess, unspoken = 0.0, 0.0, 0.0     # clips' real seconds, the same guessed; guesses for the rest
-        for ch in self.chapters():
-            keep = store.active(ch)
-            if keep is None or store.no_audio(ch):
-                continue
+        forms = hashlib.sha1(json.dumps(spoken_forms(self), sort_keys=True).encode()).hexdigest()[:10]
+
+        def chapter(ch, keep) -> list | None:
+            """[seconds saved, bridges' spoken seconds, the same guessed, guesses for bridges not spoken]"""
             v, al = store.version(ch, keep), store.alignment(ch)
             if not v or not v.segments or not al:
-                continue
-            saved += max(0.0, sum(s.length for s in al.span) - v.seconds)
-            found = True
+                return None
+            out = [max(0.0, sum(s.length for s in al.span) - v.seconds), 0.0, 0.0, 0.0]
             clips = bridge_audio.clips(self, ch, keep) if v.bridges else None
             for i, b in enumerate(v.bridges):
                 g = BRIDGE_SECONDS + BRIDGE_SECONDS_PER_WORD * len(bridge_audio._plain(b.text).split())
                 if clips:
-                    spoken += clips[i].seconds
-                    guess += g
+                    out[1] += clips[i].seconds
+                    out[2] += g
                 else:
-                    unspoken += g
+                    out[3] += g
+            return out
+
+        for ch in self.chapters():
+            keep = store.active(ch)
+            if keep is None or store.no_audio(ch):
+                continue
+            d = store.chapter_dir(ch)
+            # worked out again only when the version, the matching, the spoken bridges or the spoken forms change
+            part = get([d / f"keep{keep}.json", d / "alignment.json", d / f"keep{keep}_bridges.json", d / "bridges"],
+                       f"abridged:{forms}", lambda ch=ch, keep=keep: chapter(ch, keep))
+            if part is None:
+                continue
+            found = True
+            saved += part[0]
+            spoken += part[1]
+            guess += part[2]
+            unspoken += part[3]
         if not found:
             return None
         pace = spoken / guess if guess else 1.0       # this book's voice and speed against the typical
@@ -476,7 +562,66 @@ class Book:
 
 def _link(path: Path) -> dict:
     st = path.stat()
-    return {"path": str(path.resolve()), "size": st.st_size, "mtime": round(st.st_mtime, 1)}
+    link = {"path": str(path.resolve()), "size": st.st_size, "mtime": round(st.st_mtime, 1)}
+    if path.suffix.lower() == ".epub" and (fp := _epub_print(path)):
+        link["content"] = fp
+    return link
+
+
+def _reader_note(name: str) -> bool:
+    """A file e-book readers write into an EPUB, not part of the book (Calibre's viewer keeps its bookmarks and
+    reading position in META-INF/calibre_bookmarks.txt)."""
+    return name.startswith("META-INF/") and "bookmark" in name.lower()
+
+
+def _epub_print(path: Path) -> str | None:
+    """A fingerprint of an EPUB's book: each file's name and checksum, from the zip's contents list (nothing is
+    unpacked), leaving out what readers write into it."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            items = sorted((i.filename, i.CRC, i.file_size) for i in z.infolist() if not _reader_note(i.filename))
+    except (OSError, zipfile.BadZipFile):
+        return None
+    return hashlib.sha1(repr(items).encode()).hexdigest()[:16]
+
+
+def _same_text(path: Path, link: dict) -> bool:
+    """A linked EPUB whose size changed still holds the same book: only reader bookmarks differ. Links saved
+    before fingerprints were kept are judged by date: every file in the EPUB written after the book was linked
+    is a reader's note (a tool that rewrote the book would date its files anew)."""
+    if path.suffix.lower() != ".epub":
+        return False
+    if link.get("content"):
+        return _epub_print(path) == link["content"]
+    try:
+        with zipfile.ZipFile(path) as z:
+            newer = [i.filename for i in z.infolist()
+                     if time.mktime(i.date_time + (0, 0, -1)) > float(link.get("mtime") or 0) + 2]
+    except (OSError, zipfile.BadZipFile, OverflowError, ValueError):
+        return False
+    return bool(newer) and all(_reader_note(n) for n in newer)
+
+
+def _under(path: str, folder: str) -> str | None:
+    """path relative to folder ("a\\b.mp3"), or None if it isn't in it (letter case aside, as on Windows)."""
+    prefix = str(folder).rstrip("\\/")
+    if len(path) <= len(prefix) + 1 or path[len(prefix)] not in "\\/":
+        return None
+    return path[len(prefix) + 1:] if path[:len(prefix)].lower() == prefix.lower() else None
+
+
+def moved_folder(old: str, new: Path) -> tuple[str, str] | None:
+    """Where a folder moved, from one file's old and new paths: what's left of each once the end they share
+    (the file's name and the folders it's in) is set aside. Z:\\audio\\B\\1.mp3 → D:\\Z\\audio\\B\\1.mp3 gives
+    (Z:\\, D:\\Z). None if the names differ, or nothing moved."""
+    a, b = Path(old).parts, Path(new).parts
+    n = 0
+    while n < min(len(a), len(b)) - 1 and a[-1 - n].lower() == b[-1 - n].lower():
+        n += 1
+    if not n:
+        return None
+    before, after = str(Path(*a[:len(a) - n])), str(Path(*b[:len(b) - n]))
+    return None if before.lower() == after.lower() else (before, after)
 
 
 def scan_library(root: Path) -> list[Book]:

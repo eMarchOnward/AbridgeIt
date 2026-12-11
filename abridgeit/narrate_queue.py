@@ -347,15 +347,3 @@ def estimate(book, chapters: list, settings):
     if not info.paid:
         return None
     return info, sum(narrated_chars(book, ch, mode) for ch, mode in chapters)
-
-
-def price_text(info, chars: int) -> str:
-    cost = chars / 1e6 * info.price_per_million
-    text = (f"{info.short or info.label} charges for what it reads. This is about {chars:,} characters, so at "
-            f"most roughly ${cost:,.2f} ({info.price_note}).")
-    if info.free_per_month:
-        text += (f"\n\nThe first {info.free_per_month:,} characters each month are free, so it costs less (or "
-                 "nothing) if you haven't used them up this month.")
-    text += ("\n\nSentences already narrated with this voice aren't paid for again, so narrating again, or "
-             "carrying on after stopping, costs only what's new. Google's billing page has the true figures.")
-    return text

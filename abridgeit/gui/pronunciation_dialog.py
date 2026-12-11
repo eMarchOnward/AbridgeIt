@@ -263,7 +263,6 @@ class PronunciationDialog(QDialog):
         self.voice_note = QLabel()
         self.voice_note.setObjectName("Meta")
         self.chapter_list = QListWidget()
-        self.chapter_list.setMaximumHeight(170)
         self.all_box = QCheckBox("All chapters")
         self.all_box.toggled.connect(self._tick_all)
         self.find_btn = button("Find words", accent=True)
@@ -358,10 +357,11 @@ class PronunciationDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(intro)
         lay.addLayout(top)
-        lay.addWidget(self.chapter_list)
+        lay.addWidget(self.chapter_list, 1)     # fills the window until there are words to show
         for w in (self.status, self.bar):
             lay.addWidget(w)
         lay.addWidget(self.table, 1)
+        self._lay = lay
         lay.addWidget(self.context)
         lay.addLayout(plays)
         lay.addLayout(bottom)
@@ -483,6 +483,11 @@ class PronunciationDialog(QDialog):
         self.all_box.setChecked(picked is None)
         self.all_box.blockSignals(False)
 
+    def _chapters_small(self):
+        """Once the words are in, the chapter list gives the room to them."""
+        self.chapter_list.setMaximumHeight(170)
+        self._lay.setStretchFactor(self.chapter_list, 0)
+
     def _tick_all(self, on: bool):
         for i in range(self.chapter_list.count()):
             self.chapter_list.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
@@ -597,6 +602,7 @@ class PronunciationDialog(QDialog):
             for c, item in enumerate((word, now, fix, spell, why)):
                 self.table.setItem(r, c, item)
         self.table.show()
+        self._chapters_small()
         self.table.selectRow(0)
         self.save_btn.setEnabled(True)
         self.play_all.setEnabled(bool(fixes))

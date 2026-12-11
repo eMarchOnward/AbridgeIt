@@ -39,20 +39,36 @@ def _body(parts: list[dict]) -> list[Block]:
     return [Block("p", p["p"]) if "p" in p else Block("x", p["x"]["text"], x=p["x"]) for p in parts]
 
 
-def _terms(terms: list[dict] | None, concepts: list[dict], brief: bool = False, full: bool = True) -> list[Section]:
-    rows = [(i, t) for i, t in enumerate(terms or []) if t["core"] or not brief]
-    if not rows:
-        return []
-    sec = Section("Key terms", "terms", [Block("h", "Key terms", silent=True)])
-    for i, t in rows:
-        links = []
-        if t["concept"] and t["concept"] <= len(concepts):
-            n = t["concept"]
-            links.append((f"{n}. {concepts[n - 1]['title']}", f"#c{n}" if not brief else f"full:c{n}" if full else "full:"))
-        if t["at"] and not brief:
-            links.append(("In the book", f"term:{i}"))
-        sec.blocks.append(Block("p", t["def"], lead=t["name"], links=links, silent=True))
-    return [sec]
+def _terms(terms: list[dict] | None, concepts: list[dict], brief: bool = False, full: bool = True,
+           text: str = "") -> list[Section]:
+    """Key terms, and (in a glossary) People and places. In a brief, only those it mentions (an older list of
+    terms: its core ones)."""
+    from . import glossary
+    if glossary.is_glossary(terms):
+        rows = list(enumerate(terms))
+        if brief:
+            shown = {id(t) for t in glossary.for_text(terms, text)}
+            rows = [(i, t) for i, t in rows if id(t) in shown]
+    else:
+        rows = [(i, t) for i, t in enumerate(terms or []) if t["core"] or not brief]
+    words = [(i, t) for i, t in rows if t.get("kind", "term") == "term"]
+    names = [(i, t) for i, t in rows if t.get("kind", "term") != "term"]
+    out = []
+    for title, anchor, group in (("Key terms", "terms", words), (glossary.NAMES_TITLE, "names", names)):
+        if not group:
+            continue
+        sec = Section(title, anchor, [Block("h", title, silent=True)])
+        for i, t in group:
+            links = []
+            n = t.get("concept")
+            if n and n <= len(concepts):
+                links.append((f"{n}. {concepts[n - 1]['title']}", f"#c{n}" if not brief else f"full:c{n}" if full else "full:"))
+            if t.get("at") and not brief:
+                links.append(("In the book", f"term:{i}"))
+            what = t["def"] + (" (Not from the book.)" if t.get("outside") else "")
+            sec.blocks.append(Block("p", what, lead=t["name"], links=links, silent=True))
+        out.append(sec)
+    return out
 
 
 def ideas(s: dict, terms: list[dict] | None = None) -> list[Section]:
@@ -86,7 +102,8 @@ def brief(b: dict, full: bool, terms: list[dict] | None = None) -> list[Section]
     for n, c in enumerate(b["concepts"], 1):
         sec.blocks.append(Block("p", c["p"], lead=f"{n}. {c['title']}", href=f"full:c{n}" if full else "full:"))
     out.append(sec)
-    out += _terms(terms, b["concepts"], True, full)
+    said = " ".join([b["thesis"], *b["takeaways"], *(c["p"] for c in b["concepts"]), *b["do"]])
+    out += _terms(terms, b["concepts"], True, full, said)
     if b["do"]:
         out.append(Section("What to do", "do", [Block("h", "What to do"), *(Block("li", t) for t in b["do"])]))
     return out

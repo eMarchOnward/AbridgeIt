@@ -103,12 +103,20 @@ for it and on what evidence, the examples that make it concrete, and the limits 
   To use the author's words, insert an excerpt: choose from the PASSAGES below by id, or a part of one by giving
   its first and last sentence numbers. {excerpts} excerpts, about {quoted} words of them in all, each {excerpt} words at most, each placed where it
   supports what was just said. Lead into each one, and don't repeat in your prose what it already says.
-- Use only the notes and passages: no outside facts, and don't strengthen claims the author hedges.
+- Introduce each person, place, group, work, event and special term the first time this section names it, in a few
+  words worked into the sentence ("Vajrabodhi, a Tantric master from south India, …"; "the Sangha, the community
+  of monks, …"), from WHO AND WHAT below. Skip what every reader knows, and leave later mentions bare.
+- Clarity comes first: if everything won't fit, leave out a minor example or detail, never an explanation. No name,
+  term or step of the argument may be left unexplained to save words.
+- Use only the notes, passages and WHO AND WHAT: no outside facts, and don't strengthen claims the author hedges.
 {instructions}
 Reply with JSON only: {{"body": [{{"p": "a paragraph"}}, {{"x": "C3:S12-S15"}}, {{"p": "..."}}]}}
 
 NOTES
 {notes}
+
+WHO AND WHAT
+{who}
 
 PASSAGES
 {passages}
@@ -122,6 +130,8 @@ already written (below), so don't repeat them: write one paragraph on each key c
 - "do": if the book gives readers practical advice, up to 7 things to do, each one short sentence beginning with a verb;
   otherwise an empty list. Policy proposals for governments or companies aren't advice to the reader.
 - "excerpt": the id of the one passage below that best carries the book's message, or null.
+- Introduce a person, place or special term in a few words the first time the brief names it, from WHO AND WHAT
+  below; skip what every reader knows. If it won't all fit, drop a detail rather than an explanation.
 - Never quote the book in your own text. Use only the material below: no outside facts, and keep the author's hedges.
 {instructions}
 Reply with JSON only: {{"concepts": [{{"n": 1, "p": "..."}}], "do": ["..."], "excerpt": "C3:S12-S15"}}
@@ -136,28 +146,10 @@ CONCEPTS
 
 PASSAGES
 {passages}
+
+WHO AND WHAT
+{who}
 """
-
-TERMS_PROMPT = """Below is a summary of the book "{book}" by {author}. List the key terms a reader of it needs explained:
-- terms the author coined, or uses in a particular sense (the most important kind: give the author's sense);
-- technical terms the argument depends on.
-Not ordinary words, people, organizations, events or places. At most 20, usually 8 to 20; if the book has no such
-vocabulary, an empty list.
-
-For each: "name" (as the book writes it), "def" (what it means in this book, 15-35 words, plain and complete, not
-beginning with the term), "concept" (the number of the concept below that explains it, or null) and "core" (true for
-the 5 to 8 without which the main argument can't be followed).
-Use only the material below: no outside facts, and no quoting.
-{instructions}
-Reply with JSON only: {{"terms": [{{"name": "...", "def": "...", "concept": 2, "core": true}}]}}
-
-ARGUMENT
-{thesis}
-
-CONCEPTS
-{concepts}
-{glossary}"""
-
 
 @dataclass
 class Options:
@@ -210,17 +202,19 @@ def load_terms(book: Book) -> list[dict] | None:
 
 def term_at(terms: list[dict] | None, text: str, a: int, b: int) -> dict | None:
     """The key term written at text[a:b] (a double-clicked word), or round it: "Mandate" in "the Mandate of
-    Heaven" is that term. Case aside; a plural or possessive ending is allowed. The longest such term wins."""
-    best = None
-    for t in terms or []:
-        words = re.findall(r"[^\W_]+(?:[-'’][^\W_]+)*", re.sub(r"\s*\(.*?\)", "", t.get("name", "")))
-        if not words:
-            continue
-        pattern = r"(?<![\w-])" + r"[\s-]+".join(map(re.escape, words)) + r"(?:e?s)?(?:['’]s?)?(?![\w-])"
-        for m in re.finditer(pattern, text, re.I):
-            if m.start() <= a and b <= m.end() and (best is None or len(m.group()) > best[0]):
-                best = (len(m.group()), t)
-    return best[1] if best else None
+    Heaven" is that term (see glossary.find: other forms of a word are found too)."""
+    from .glossary import find
+    return find(terms, text, a, b)
+
+
+def lookup_entries(book: Book) -> list[dict] | None:
+    """What a double-clicked word is looked up in: a nonfiction summary's glossary, or a novel's people, places
+    and terms as known at the place the reader has said they've read to (nothing later)."""
+    s = load(book)
+    if s and s.get("parts"):
+        from . import recap
+        return recap.entries(book, s)
+    return load_terms(book)
 
 
 def has_full(book: Book) -> bool:
@@ -317,8 +311,8 @@ def estimate(book: Book, length: str, stems: list | None = None) -> dict:
     words = sum(c.words() for c in chapters)
     n = len(chapters)
     out = target_words(words, length)
-    written = n * 1100 + 1200 + out * 0.8
-    read_again = n * 1000 + out * 3
+    written = n * 1100 + 1200 + out * 0.8 + n * 1000          # the glossary: ~40 entries a chapter, then joined
+    read_again = n * 1000 + out * 3 + words + n * 700          # (it reads each chapter again)
     return {"chapters": n, "words": words, "summary": out,
             "dollars": MEASURED * ((words + n * 400 + read_again) * IN_WORD + written * OUT_WORD)}
 
@@ -418,6 +412,16 @@ def _text(sents: list[Sent], a: int, b: int) -> str:
 def make(book: Book, opt: Options, progress: Progress = lambda *_: None,
          should_stop: Callable[[], bool] = lambda: False, fresh: str = "", what: str = "full") -> dict:
     """fresh: "writing" makes the outline and text anew from the saved notes, "all" reads the chapters again.
+    what: "full", "brief" or "both". Returns the full summary (the brief one, if it's only that). The prompts
+    it asks are kept in summary/prompts.json (prompt_record)."""
+    from .prompt_record import recording
+    with recording(folder(book) / "prompts.json"):
+        return _make(book, opt, progress, should_stop, fresh, what)
+
+
+def _make(book: Book, opt: Options, progress: Progress = lambda *_: None,
+          should_stop: Callable[[], bool] = lambda: False, fresh: str = "", what: str = "full") -> dict:
+    """fresh: "writing" makes the outline and text anew from the saved notes, "all" reads the chapters again.
     what: "full", "brief" or "both". Returns the full summary (the brief one, if it's only that)."""
     store = book.store
     root = folder(book)
@@ -452,7 +456,7 @@ def make(book: Book, opt: Options, progress: Progress = lambda *_: None,
         path = root / "chapters" / f"{stem}.json"
         data = _saved(path, key)
         if data is None:
-            progress(f"Reading chapter {i + 1} of {len(chapters)}: {c.title}…", 0.02 + 0.58 * i / len(chapters))
+            progress(f"Reading chapter {i + 1} of {len(chapters)}: {c.title}…", 0.02 + 0.46 * i / len(chapters))
 
             def usable(d):
                 if not d.get("skip") and not [x["name"] + x["explanation"] for x in d["ideas"]]:
@@ -467,6 +471,7 @@ def make(book: Book, opt: Options, progress: Progress = lambda *_: None,
     if not notes:
         raise ValueError("Claude found no ideas to summarize in this book.")
     stop()
+    entries, glossary_problem = _try_glossary(book, opt, [c for c in chapters if c.path.stem in notes], sents, extra, progress, stop)
 
     if opt.style == "match":
         progress("Studying how the book is written…", 0.61)
@@ -539,7 +544,6 @@ def make(book: Book, opt: Options, progress: Progress = lambda *_: None,
             _time_excerpts(book, chapters, [body], lambda *_: None, should_stop)
             return body[0]["x"]
 
-        _try_terms(book, opt, outline, listing, extra + style)
         return _brief(book, opt, outline, listing, passages, extra + style, find, progress)
 
     # 3. concepts
@@ -566,8 +570,11 @@ def make(book: Book, opt: Options, progress: Progress = lambda *_: None,
                     lines = " ".join(f"(S{s.id}) {plain(s.text)}" for s in sents[stem][cut[0]:cut[1] + 1])
                     passages.append(f"C{cn}:S{cut[0]}-S{cut[1]}  {lines}")
         passages = list(dict.fromkeys(passages))
+        who = _who(entries, "\n".join(its_notes + passages))
+        room = 1.2 if who else 1.0                 # introducing names takes words the length doesn't count
         prompt = CONCEPT_PROMPT.format(outline=listing, n=n, title=c["title"], line=c["line"],
-                                       prose=round(words * 0.67), most=round(words * 0.75), quoted=round(words * 0.33),
+                                       prose=round(words * 0.67 * room), most=round(words * 0.75 * room),
+                                       quoted=round(words * 0.33), who=who or "(none)",
                                        excerpts=f"{max(1, round(words / 450))} to {max(2, round(words / 250))}",
                                        excerpt=EXCERPT_WORDS, instructions=extra + style, notes="\n".join(its_notes),
                                        passages="\n".join(passages) or "(none)", **name)
@@ -608,7 +615,7 @@ def make(book: Book, opt: Options, progress: Progress = lambda *_: None,
         + word_count(summary["thesis"] + " " + " ".join(summary["takeaways"]) + " " + summary["connections"])
     summary["excerpt_words"] = sum(word_count(p["x"]["text"]) for c in summary["concepts"] for p in c["body"] if "x" in p)
     summary["book_words"] = sum(word_count(plain(s.text)) for b in sents.values() for s in b)
-    summary["warnings"] = check(summary, sents)
+    summary["warnings"] = check(summary, sents) + ([glossary_problem] if glossary_problem else [])
     if opt.style == "match":                       # Claude has samples in front of it: look for borrowed wording
         whole = styles.runs(" ".join(s.text for b in sents.values() for s in b), 10)
         for c in summary["concepts"]:
@@ -617,8 +624,8 @@ def make(book: Book, opt: Options, progress: Progress = lambda *_: None,
                                         for x in styles.copied(part.get("p", ""), whole, 10)]
     _write(root / "summary.json", summary)
     (root / "brief.json").unlink(missing_ok=True)          # it was of the summary before
-    progress("Listing the key terms…", 0.96)
-    _try_terms(book, opt, *_of_full(book, opt)[:3])
+    from .glossary import link_concepts
+    link_concepts(book, [" ".join(p["p"] for p in c["body"] if "p" in p) for c in summary["concepts"]])
     if what == "both":
         brief_from_full(book, opt, progress)
     progress("Done.", 1.0)
@@ -649,81 +656,36 @@ def brief_from_full(book: Book, opt: Options, progress: Progress = lambda *_: No
                   lambda ref: xs.get(ref.strip()), progress)
 
 
-GLOSSARY = re.compile(r"^(\d+\W+)?(glossary.*|key terms|terminology|.*glossary)$", re.I)
-
-
-def _terms(book: Book, opt: Options, outline: dict, listing: list[str], extra: str) -> list[dict]:
-    """The key terms, saved in terms.json, each with where the book defines (or first uses) it."""
-    chapters = {c.path.stem: [s for s in chapter_sentences(c.path.read_text(encoding="utf-8")) if s.kind != "note"]
-                for c in book.chapters()}
-    glossary = [st for c in book.chapters() if GLOSSARY.match(c.title.strip()) for st in [c.path.stem]]
-    own = "\n".join(plain(s.text) for st in glossary for s in chapters[st])[:20_000]
-    prompt = TERMS_PROMPT.format(book=book.title or book.folder.name, author=author(book) or "unknown author",
-                                 instructions=extra, thesis=outline["thesis"], concepts="\n\n".join(listing),
-                                 glossary=f"\nTHE BOOK'S OWN GLOSSARY\n{own}\n" if own else "")
-    key, path = _key("terms", prompt, opt.model), folder(book) / "terms.json"
-    old = _read(path)
-    if old and old.get("key") == key:
-        return old["terms"]
-
-    def usable(d):
-        [(t["name"] + t["def"]) for t in d["terms"]]
-
-    d = _ask(prompt, opt, "summary terms", "", book.store.log_usage, usable)
-    read = {c.path.stem for c in reads(book)}
-    out, n = [], len(outline["concepts"])
-    for t in d["terms"][:25]:
-        at = _defined(str(t["name"]), {st: b for st, b in chapters.items() if st in read and st not in glossary})
-        if at is None and not _defined(str(t["name"]), {st: chapters[st] for st in glossary}):
-            continue                                        # not the book's word
-        c = t.get("concept")
-        out.append({"name": str(t["name"]).strip(), "def": str(t["def"]).strip(), "core": bool(t.get("core")), "at": at,
-                    "concept": c if isinstance(c, int) and 1 <= c <= n else None})
-    out.sort(key=lambda t: t["name"].lower())
-    _write(path, {"key": key, "created": time.time(), "terms": out})
-    return out
-
-
-def _try_terms(book: Book, opt: Options, outline: dict, listing: list[str], extra: str) -> None:
-    """The terms are an extra: without them the summary is still whole, and the window offers them again."""
+def _try_glossary(book: Book, opt: Options, chapters: list[Chapter], sents: dict, extra: str, progress,
+                  stop) -> tuple[list[dict], str]:
+    """The glossary (glossary.py), in terms.json, and what went wrong if it couldn't be made. It's an extra:
+    without it the summary is still whole."""
+    from . import glossary
     try:
-        _terms(book, opt, outline, listing, extra)
+        return glossary.build(book, opt, chapters, sents, extra, progress, stop, book.store.log_usage,
+                              (0.48, 0.61)), ""
     except Stopped:
         raise
-    except Exception:
-        (folder(book) / "terms.json").unlink(missing_ok=True)
+    except Exception as exc:  # noqa: BLE001
+        if "usage limit" in str(exc).lower():
+            raise                                   # nothing else would get through either: stop here
+        return [], f"The people, places and terms couldn't be listed ({exc}). Make the summary again to try again."
 
 
-def _defined(name: str, chapters: dict[str, list[Sent]]) -> list | None:
-    """[chapter, sentence id] where the book defines a term, or else first uses it."""
-    bare = re.sub(r"\s*\([^)]*\)", "", name).strip()
-    names = [re.sub(r"(?<=\w{3}[^sui])s$", "", re.sub(r"^(?:the|a|an) ", "", x, flags=re.I))
-             for x in (bare, *re.findall(r"\(([^)]+)\)", name)) if len(x) > 1]
-    if not names:
-        return None
-    word = "(?:" + "|".join(re.escape(x).replace(r"\ ", r"[\s-]+").replace(r"\-", r"[\s-]+") for x in names) + ")(?:e?s)?"
-    use = re.compile(rf"(?<!\w){word}(?!\w)", re.I)
-    says = re.compile(rf"^(?:\W*(?:the|a|an|this|by|here,?)\s+)?[“\"‘']?{word}[”\"’']?(?:\s*\([^)]*\))?,?\s+(?:is|are|means?|refers? to|"
-                      rf"describes?|I mean|we mean)\s(?:a|an|the|that|when|where|shorthand|defined|any|what|simply)?\b|"
-                      rf"(?:call(?:ed|s)?|known as|term(?:ed)?|defin(?:e|ed)|definition of)\s+(?:this |it |these |the |a |an )*[“\"‘']?{word}(?!\w)", re.I)
-    first = None
-    for stem, body in chapters.items():
-        for s in body:
-            if s.kind != "text":
-                continue
-            t = plain(s.text)
-            if use.search(t):
-                if says.search(t):
-                    return [stem, s.id]
-                first = first or [stem, s.id]
-    return first
+def _who(entries: list[dict], text: str) -> str:
+    """The glossary entries a request's material mentions, for introducing them in a few words."""
+    from .glossary import for_text
+    if not entries or "kind" not in entries[0]:
+        return ""
+    return "\n".join(f"- {e['name']} ({e['kind']}): {e['def']}" for e in for_text(entries, text)[:80])
 
 
 def _brief(book: Book, opt: Options, outline: dict, listing: list[str], passages: list[str], extra: str, find,
            progress: Progress) -> dict:
     concepts = outline["concepts"]
+    who = _who(load_terms(book) or [], "\n".join(listing))
     prompt = BRIEF_PROMPT.format(book=book.title or book.folder.name, author=author(book) or "unknown author",
-                                 instructions=extra, thesis=outline["thesis"],
+                                 instructions=extra, thesis=outline["thesis"], who=who or "(none)",
                                  takeaways="\n".join(f"- {t}" for t in outline["takeaways"]),
                                  concepts="\n\n".join(listing), passages="\n".join(passages) or "(none)")
     key = _key("brief", prompt, opt.model)

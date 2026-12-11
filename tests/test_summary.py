@@ -29,8 +29,8 @@ def _fake(calls):
         if purpose.startswith("summary notes"):
             return json.dumps({"gist": f"About {chapter}.", "ideas": [
                 {"name": "I", "explanation": "E", "support": ["S1-S2: x"], "limits": "", "passages": [[3, 5], ["S900", "S901"]]}]})
-        if purpose.startswith("summary terms"):
-            return json.dumps({"terms": []})
+        if purpose.startswith("summary glossary"):
+            return json.dumps({"entries": []})
         if purpose.startswith("summary outline"):
             return json.dumps({"thesis": "Th", "takeaways": ["a"], "connections": "c", "concepts": [
                 {"title": "One", "line": "l", "sources": ["C1.1", "C9.9"], "share": 50},
@@ -159,8 +159,7 @@ def test_styles_change_only_the_writing(tmp_path, monkeypatch):
     assert not any("STYLE:" in p for _, p in seen)
     seen.clear()
     s = sm.make(book, sm.Options(style="match"))
-    assert [p for p, _ in seen] == ["summary style", "summary outline", "summary concept", "summary concept",
-                                     "summary terms"]
+    assert [p for p, _ in seen] == ["summary style", "summary outline", "summary concept", "summary concept"]
     assert all("- Short sentences." in p for _, p in seen[1:]) and s["options"]["style"] == "match"
     seen.clear()
     sm.make(book, sm.Options(style="match"))
@@ -205,40 +204,62 @@ def test_brief_alone_then_full_then_from_full(tmp_path, monkeypatch):
     assert sm.load_brief(book) is None                                            # it was of the summary before
 
 
-def test_key_terms(tmp_path, monkeypatch):
+def test_the_glossary_lists_every_name_and_term_and_the_summary_introduces_them(tmp_path, monkeypatch):
     from abridgeit import summary_audio as sa, summary_doc as sd
-    book, fake, fail = _book(tmp_path), _fake([]), []
+    book, fake, fail, prompts = _book(tmp_path), _fake([]), [], []
 
     def ask(prompt, model="", purpose="", chapter="", log=None, timeout=0, json_reply=True):
-        if purpose.startswith("summary terms"):
+        prompts.append((purpose, prompt))
+        if purpose.startswith("summary glossary merge"):
+            n = prompt.count("\n\n") - 3                    # entries are listed a blank line apart
+            return json.dumps({"entries": [{"id": i, "what": f"joined {i}"} for i in range(1, 10)]})
+        if purpose.startswith("summary glossary"):
             if fail:
                 raise RuntimeError("limit")
-            return json.dumps({"terms": [{"name": "Beta sentence", "def": "d2", "concept": 9, "core": False},
-                                         {"name": "Alpha sentences", "def": "d1", "concept": 1, "core": True},
-                                         {"name": "Nowhere", "def": "d", "concept": 1, "core": True}]})
+            if chapter == "1 Alpha":
+                return json.dumps({"entries": [{"name": "Alpha sentence", "kind": "term", "what": "d1", "s": 2},
+                                               {"name": "Mira Holt", "kind": "person", "what": "p1", "s": 1},
+                                               {"name": "Atlantis", "kind": "place", "what": "a", "outside": True}]})
+            return json.dumps({"entries": [{"name": "Holt", "kind": "person", "what": "p2", "s": 3},
+                                           {"name": "Alpha sentences", "kind": "term", "what": "d1b"}]})
+        if purpose.startswith("summary concept"):
+            return json.dumps({"body": [{"p": "Holt, a writer, says so."}, {"x": "C1:S3-S5"}]})
         return fake(prompt, model, purpose, chapter)
     monkeypatch.setattr(sm, "ask_claude", ask)
     monkeypatch.setattr(sm, "MIN_CHAPTER", 50)
     s = sm.make(book, sm.Options())
     terms = sm.load_terms(book)
-    assert [t["name"] for t in terms] == ["Alpha sentences", "Beta sentence"]       # only the book's own words
-    assert terms[0]["at"][0] == "1 Alpha" and terms[1]["concept"] is None
+    assert [t["name"] for t in terms] == ["Alpha sentence", "Atlantis", "Mira Holt"]     # one each, no limit
+    alpha, atlantis, holt = terms
+    assert alpha["at"] == ["1 Alpha", 2] and alpha["def"].startswith("joined")         # two chapters' descriptions
+    assert holt["aliases"] == ["Holt"] and holt["def"].startswith("joined") and holt["concept"] == 1
+    assert atlantis["outside"] and atlantis["def"] == "a" and atlantis["at"] is None
+    concept = next(p for k, p in prompts if k == "summary concept")
+    assert "Introduce each person, place" in concept and "- Alpha sentence (term): joined" in concept
     doc = sd.ideas(s, terms)
     assert sa.flatten(doc) and [i.text for i in sa.flatten(doc)] == [i.text for i in sa.items(s)]   # not read aloud
-    assert [x.title for x in doc][-2:] == ["Key terms", "Chapter by chapter"]
-    assert len(sd._terms(terms, s["concepts"], True)[0].blocks) == 2               # the brief: only the core ones
+    assert [x.title for x in doc][-3:] == ["Key terms", "People and places", "Chapter by chapter"]
+    names = next(x for x in doc if x.title == "People and places")
+    assert [b.lead for b in names.blocks[1:]] == ["Atlantis", "Mira Holt"]
+    assert names.blocks[1].text == "a (Not from the book.)"
+    assert [x.title for x in sd._terms(terms, s["concepts"], True, text="Holt went home.")] == ["People and places"]
+    assert sm.term_at(terms, "Then Holt left.", 5, 9)["name"] == "Mira Holt"       # a double-click on the surname
     fail.append(1)
-    sm.make(book, sm.Options(instructions="new"))                                  # the summary doesn't depend on them
-    assert sm.load_terms(book) is None and sm.has_full(book)
+    s = sm.make(book, sm.Options(instructions="new"))                              # the summary doesn't depend on it
+    assert sm.has_full(book) and any("couldn't be listed" in w for w in s["warnings"])
 
 
-def test_a_terms_definition_is_found():
-    from types import SimpleNamespace as N
-    body = [N(id=i, kind="text", text=t) for i, t in enumerate(
-        ["Containment matters here.", "Nobody knows.", "By containment I mean control.", "Containment is hard."])]
-    assert sm._defined("containment", {"a": body}) == ["a", 2]
-    assert sm._defined("Containments (control)", {"a": body[1:2]}) is None
-    assert sm._defined("nobody", {"a": body}) == ["a", 1]
+def test_glossary_entries_are_joined_by_form():
+    from abridgeit import glossary as g
+    e = lambda name, kind="person", what="w": {"name": name, "kind": kind, "what": what, "outside": False,
+                                               "at": ["c", 1]}
+    out = g.merge([e("Suleyman", what="a"), e("Mustafa Suleyman", what="b"), e("the Sangha", "group"),
+                   e("Sangha's", "group"), e("stupas", "term"), e("stupa", "term"), e("Smith"), e("Adam Smith"),
+                   e("John Smith")])
+    names = sorted(x["name"] for x in out)
+    assert names == ["Adam Smith", "John Smith", "Mustafa Suleyman", "Smith", "stupas", "the Sangha"]
+    sul = next(x for x in out if x["name"] == "Mustafa Suleyman")
+    assert sul["whats"] == ["a", "b"] and sul["aliases"] == ["Suleyman"]     # "Smith" is ambiguous: left alone
 
 
 def test_a_voice_that_times_its_words_says_where_the_summarys_sentences_start(tmp_path, monkeypatch):
@@ -354,3 +375,46 @@ def test_a_double_clicked_word_finds_the_key_term_its_part_of():
     assert at("a stupendous view", "stupendous") is None
     assert at("Esoteric Buddhism spread", "Buddhism") == "e"             # (an aside in the name isn't needed)
     assert sm.term_at(None, "road", 0, 4) is None
+
+
+def test_a_double_click_finds_other_forms_of_a_name_or_term():
+    e = lambda name, *aliases: {"name": name, "aliases": list(aliases), "kind": "term", "def": name}
+    terms = [e("Ashoka"), e("Kushans"), e("dynasty"), e("Xuánzàng"), e("Buddha"), e("Tantra"), e("India"),
+             e("Hindu"), e("Indo-Greek kingdom"), e("the Sangha")]
+
+    def at(text, word):
+        a = text.index(word)
+        return (sm.term_at(terms, text, a, a + len(word)) or {}).get("def")
+    assert at("Ashoka's edicts", "Ashoka's") == "Ashoka" and at("Ashoka’s edicts", "Ashoka’s") == "Ashoka"
+    assert at("a Kushan king", "Kushan") == "Kushans" and at("the Kushans’ coins", "Kushans’") == "Kushans"
+    assert at("two dynasties", "dynasties") == "dynasty"
+    assert at("Xuanzang's road", "Xuanzang's") == "Xuánzàng"
+    assert at("the Indo Greek kingdoms fell", "Greek") == "Indo-Greek kingdom"
+    assert at("the Sangha's rules", "Sangha's") == "the Sangha"
+    assert at("a Buddhist monk", "Buddhist") == "Buddha" and at("early Buddhism", "Buddhism") == "Buddha"
+    assert at("Tantric rites", "Tantric") == "Tantra" and at("Indian ships", "Indian") == "India"
+    assert at("in Hindi", "Hindi") is None                               # not a form of "Hindu"
+    assert at("magical rites", "magical") is None                        # not a form of "Magi"
+    p = lambda name: {"name": name, "aliases": [], "kind": "person", "def": name}
+    people = terms + [p("Empress Wu Zetian"), p("Wu Zetian"), p("Wu Shiyue"), p("Kumarajiva"), p("Ali Baba"),
+                      p("Fa Xian"), e("Magi")]
+    terms[:] = people
+    assert at("Empress Wu ruled", "Wu") == "Empress Wu Zetian"          # part of a longer name
+    assert at("then Wu ruled", "Wu") is None                             # two people called Wu
+    assert at("Zetian's reign", "Zetian's") == "Empress Wu Zetian"       # one person, though listed twice
+    assert at("Baba", "Baba") == "Ali Baba" and at("magical rites", "magical") is None
+
+
+def test_a_novels_double_click_knows_only_what_the_reader_has_read(tmp_path):
+    from abridgeit import recap, store
+    book = _book(tmp_path)
+    parts = [{"n": 1, "characters": [{"id": "C1", "name": "Tamsin Vale", "aliases": ["Tam"], "who": "a ferry pilot"}],
+              "terms": [{"id": "T1", "name": "Kettle Moor", "what": "a marsh"}]},
+             {"n": 2, "characters": [{"id": "C1", "name": "Tamsin Vale", "who": "LATER SECRET"}], "terms": []}]
+    store._write(sm.folder(book) / "summary.json", {"parts": parts})
+    recap.set_through(book, 1, False)
+    found = lambda text, word: sm.term_at(sm.lookup_entries(book), text, text.index(word), text.index(word) + len(word))
+    assert found("Tam smiled.", "Tam")["def"] == "a ferry pilot"            # an alias, as known after part 1
+    assert found("across Kettle Moor", "Moor")["kind"] == "term"
+    recap.set_through(book, 2, False)
+    assert found("Tamsin Vale smiled.", "Tamsin Vale")["def"] == "LATER SECRET"

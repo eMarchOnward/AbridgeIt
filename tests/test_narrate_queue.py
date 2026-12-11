@@ -129,5 +129,3 @@ def test_price_for_a_paid_voice(book, monkeypatch):
     monkeypatch.setattr(voices, "tts_settings", lambda p, settings: type("T", (), {"engine": paid.id})())
     info, n = nq.estimate(book, [(ch, "full"), (ch, "full")], s)
     assert info is engine_info(paid.id) and n == 2 * chars
-    text = nq.price_text(info, 2_000_000)
-    assert f"${2 * paid.price_per_million:,.2f}" in text and "free" in text

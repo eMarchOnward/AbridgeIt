@@ -24,7 +24,7 @@ import numpy as np
 from . import voices
 from .audiotools import Stopped
 from .library import Book, Chapter
-from .pieces import pieces as pieces_of, speech_extent, split_points
+from .pieces import pieces as pieces_of, set_off, speech_extent, split_points
 from .store import Alignment, Segment, Sentence
 from .textprep import chapter_sentences
 
@@ -32,6 +32,7 @@ SR = 24000
 NARRATION_VERSION = 1            # bump when joining/levels change, so chapters are re-joined
 PIECES_VERSION = 1               # bump when pieces.py groups or cuts differently
 SENTENCE_GAP = 0.30              # silence between sentences of a paragraph, seconds
+SET_OFF_AFTER = 0.9              # at least, after a poem, quotation or the like (pieces.set_off)
 HEADING_BEFORE, HEADING_AFTER = 1.2, 0.9
 TARGET_LUFS = -19.0              # spoken-word level, near commercial audiobooks
 WORDS_PER_MINUTE = 160           # for estimates
@@ -136,6 +137,7 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
         progress(f"Narrating: {words_done:,} of {words_total:,} words"
                  + (f", about {left / 60:.0f} min left" if left else "") + "…", words_done / words_total)
 
+    marks, breaks = set_off(sents)
     used: set[str] = set()
     if not paragraphs:
         for s in todo:
@@ -161,7 +163,10 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
         except Exception:  # noqa: BLE001 - then the pauses decide, as for any voice
             timed = False
         said = {s.id: _spoken(s, forms) for s in todo}
-        groups = pieces_of(todo, {i: len(t) for i, t in said.items()}, piece_chars)
+        for i, mark in marks.items():               # a line with no punctuation, spoken on into the next
+            if said.get(i) and not re.search(r"[.!?…,;:—–-][\"'”’)\]]*$", said[i]):
+                said[i] += mark
+        groups = pieces_of(todo, {i: len(t) for i, t in said.items()}, piece_chars, breaks)
         jobs = []                                   # (piece, its text, its cache file)
         for g in groups:
             text = " ".join(said[s.id] for s in g if said[s.id])
@@ -218,6 +223,8 @@ def narrate_chapter(book: Book, ch: Chapter, mode: str, settings, progress: Prog
                 gap = HEADING_BEFORE
             elif prev.kind == "heading":
                 gap = HEADING_AFTER
+            elif s.para != prev.para and prev.para in breaks:
+                gap = max(para_gap, SET_OFF_AFTER)
             elif s.para != prev.para or s.id != prev.id + 1:      # a new paragraph, or a cut
                 gap = para_gap
             else:

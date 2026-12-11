@@ -22,7 +22,7 @@ KEY = "spoken_forms"
 
 def load(book) -> dict[str, str]:
     try:
-        return dict(book.store._state().get(KEY) or {})
+        return dict(book.store._peek().get(KEY) or {})
     except (OSError, ValueError, AttributeError):
         return {}
 

@@ -6,7 +6,8 @@ from __future__ import annotations
 from html import escape
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
-from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QSplitter, QTextBrowser,
                                QVBoxLayout, QWidget)
 
@@ -14,6 +15,7 @@ from .. import booknotes as bn
 from ..library import Book
 from ..settings import Settings
 from . import note_marks, theme as th
+from .comment_editor import CommentDialog, comment_html
 from .common import WindowMemory, button
 
 BATCH = 8            # notes explained per request to the AI
@@ -182,7 +184,7 @@ class NotesWindow(QMainWindow):
         size, lh = s.reader_font_size, s.reader_line_height
         small = f"color:{t.muted}; font-size:{size * .72:.1f}pt;"
         p = f"margin-top:0; margin-bottom:{size * .6:.0f}px; line-height:{lh}%;"
-        out = [f"<html><body style='font-family:{escape(s.reader_font)}; font-size:{size}pt; color:{t.reader_text};'>"
+        out = [f"<html><body style='font-family:{th.css_family(s.reader_font)}; font-size:{size}pt; color:{t.reader_text};'>"
                f"<style>a {{ color:{t.accent}; text-decoration:none; }}</style>"]
         if not self.notes:
             out.append(f"<p style='{p} color:{t.muted};'>No notes yet. Select words in the player or the summary, "
@@ -194,6 +196,9 @@ class NotesWindow(QMainWindow):
                 group = place["group"]
                 out.append(f"<h2 style='font-size:{size * 1.15:.0f}pt; margin-top:{size:.0f}px;'>"
                            f"{escape(group)}</h2>")
+            else:                       # between a chapter's notes, as a book parts its sections
+                out.append(f"<p align='center' style='margin-top:0; margin-bottom:{size * 1.2:.0f}px; "
+                           f"font-size:{size}pt; color:{t.muted};'>&#10087;</p>")
             out.append(self._card(note, place, t, p, small, size))
         out.append("</body></html>")
         self.page.setHtml("".join(out))
@@ -203,14 +208,21 @@ class NotesWindow(QMainWindow):
         ctx = note.get("context") or ""
         hit = bn.find(ctx, note) if ctx else None
         if hit is None:
-            quote = f"<b>{escape(note['text'])}</b>"
+            quote = escape(note["text"])
         else:
             ctx, a, b = bn.around(ctx, *hit)
-            quote = (f"<span style='color:{t.muted};'>{escape(ctx[:a])}</span><b>{escape(ctx[a:b])}</b>"
+            # the noted words in the page's ink, the sentences round them softer: no bold, which tires the eye
+            quote = (f"<span style='color:{t.muted};'>{escape(ctx[:a])}</span>{escape(ctx[a:b])}"
                      f"<span style='color:{t.muted};'>{escape(ctx[b:])}</span>")
         parts = [f"<a name='n{nid}'></a><p style='{p}'>{quote}</p>"]
         if note.get("comment"):
-            parts.append(f"<p style='{p}'><i>{escape(note['comment'])}</i></p>")
+            html = comment_html(note["comment"], size, self.settings.reader_line_height)
+            label = f"<span style='{small}'>COMMENT &nbsp;</span>"
+            if html.startswith("<p "):                 # the label goes on the first line, or above a list or heading
+                html = html.replace(">", ">" + label, 1)
+            else:
+                html = f"<p style='margin-top:0; margin-bottom:2px;'>{label}</p>" + html
+            parts.append(html)
         if note.get("ai"):
             parts.append(f"<p style='{p}'><span style='{small}'>EXPLAINED &nbsp;</span>{escape(note['ai'])}</p>")
         links = []
@@ -226,7 +238,7 @@ class NotesWindow(QMainWindow):
         links.append(f"<a href='delete:{nid}'>Delete</a>")
         if not place["linked"]:
             links.insert(0, "<span>No longer found where it was taken from</span>")
-        parts.append(f"<p style='margin-top:0; margin-bottom:{size * 1.6:.0f}px; {small}'>"
+        parts.append(f"<p style='margin-top:0; margin-bottom:{size * 1.2:.0f}px; {small}'>"
                      + " &nbsp;·&nbsp; ".join(links) + "</p>")
         return "".join(parts)
 
@@ -251,6 +263,9 @@ class NotesWindow(QMainWindow):
         return next((n for n in self.notes if n["id"] == nid), None)
 
     def _link(self, url: QUrl):
+        if url.scheme() in ("http", "https", "mailto"):         # a link in a comment
+            QDesktopServices.openUrl(url)
+            return
         kind, _, nid = url.toString().partition(":")
         note = self._note(nid)
         if note is None or self.book is None:
@@ -263,10 +278,9 @@ class NotesWindow(QMainWindow):
         elif kind == "summary":
             self.open_in_summary.emit(self.book, nid)
         elif kind == "comment":
-            text, ok = QInputDialog.getMultiLineText(self, "Comment", f"On “{note['text'][:80]}”:",
-                                                     note.get("comment", ""))
-            if ok:
-                bn.update(self.book, nid, comment=text.strip())
+            d = CommentDialog(f"On “{note['text'][:80]}”:", note.get("comment", ""), self.settings, self)
+            if d.exec():
+                bn.update(self.book, nid, comment=d.text())
                 note_marks.changed(self.book)
         elif kind == "explain":
             self.explain([nid])

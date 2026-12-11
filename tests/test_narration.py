@@ -183,3 +183,45 @@ def test_timed_cuts():
     assert narration._timed_cuts([(0.0, 1.0), None], sr) is None
     assert narration._timed_cuts([(0.0, 1.0)], sr) is None
     assert narration._timed_cuts([(0.0, 2.0), (1.5, 3.0)], 10 * sr) == [2 * sr]     # overlapping: at the end
+
+
+def test_a_poem_or_quotation_ends_with_a_pause():
+    from abridgeit.pieces import pieces, set_off
+    from abridgeit.textprep import chapter_sentences
+    prose = "Mitochondrial DNA too can be revealing, particularly for very ancient patterns. " * 3
+    md = "\n\n".join(["# One", prose, "*What is a woman that you forsake her*,", "*And the hearth-fire*",
+                      "*To go with the old grey Widow-maker?*", "RUDYARD KIPLING", "“Harp Song”", prose, prose,
+                      "She said:", "“It was like family.”", prose])
+    sents = chapter_sentences(md)
+    marks, breaks = set_off(sents)
+    text = {s.id: s.text for s in sents}
+    assert [(text[i], m) for i, m in marks.items()] == [
+        ("*What is a woman that you forsake her*,", ","), ("*And the hearth-fire*", ","),
+        ("RUDYARD KIPLING", "."), ("“Harp Song”", ".")]
+    last = {s.para: s.text for s in sents}
+    assert [last[p] for p in sorted(breaks)] == ["“Harp Song”", "“It was like family.”"]
+    for g in pieces(sents, {s.id: len(s.text) for s in sents}, 1000, breaks):
+        assert not any(a.para in breaks and b.para != a.para for a, b in zip(g, g[1:]))
+
+    # ordinary paragraphs, dialogue, and a paragraph broken in mid-sentence are left alone
+    plain = "\n\n".join([prose, "“Yes.”", "“No—”", "She left.", prose.strip()[:-1] + " and", "then he went. " + prose])
+    assert set_off(chapter_sentences(plain)) == ({}, set())
+
+
+def test_narration_pauses_after_a_set_off_passage(book, monkeypatch):
+    import abridgeit.speech.engines as engines
+    spoken = []
+
+    class Recorder(PausingSpeaker):
+        def speak(self, text):
+            spoken.append(text)
+            return super().speak(text)
+
+    monkeypatch.setattr(engines, "make_speaker", Recorder)
+    ch = book.chapters()[1]
+    prose = "It was a long day by the sea. " * 10
+    ch.path.write_text(f"# One\n\n{prose}\n\nA line of verse\n\nRUDYARD KIPLING\n\nWarm words here. {prose}", encoding="utf-8")
+    al = narration.narrate_chapter(book, ch, "full", Settings(narrator_voice={"paragraphs": True}))
+    assert "A line of verse, RUDYARD KIPLING." in spoken
+    at = {s.text: s for s in al.sentences}
+    assert at["Warm words here."].start - at["RUDYARD KIPLING"].end >= narration.SET_OFF_AFTER - 0.02

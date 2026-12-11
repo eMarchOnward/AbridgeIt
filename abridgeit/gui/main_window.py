@@ -78,8 +78,9 @@ class MainWindow(QMainWindow):
         self.library.show_archived_changed.connect(self._show_archived_changed)
         self.library.open_book.connect(self.open_book)
         self.library.import_files.connect(self.import_files)
-        self.library.add_files_to_book.connect(self.add_files_to_book)
+        self.library.add_files_to_book.connect(self.dropped_on_book)
         self.library.book_menu.connect(self.book_menu)
+        self.library.find_moved.connect(self.locate_files)
         self.library.play_book.connect(self.play_book)
         self.library.open_summary.connect(self.open_summary)
         self.library.open_notes.connect(self.open_notes)
@@ -158,7 +159,7 @@ class MainWindow(QMainWindow):
             self.player.view.theme_changed.connect(self.set_theme)
             self.player.view.style_changed.connect(lambda: self.summary and self.summary.apply_style())
             self.player.view.back_to_summary.connect(self._back_to_summary)
-            self.player.view.notes_requested.connect(self.open_notes)
+            self.player.view.notes_requested.connect(self.toggle_notes)
             self.player.view.style_changed.connect(lambda: self.notes and self.notes.apply_style())
             self.player.closed.connect(self._player_closed)
 
@@ -175,7 +176,7 @@ class MainWindow(QMainWindow):
             self.summary.narrate_requested.connect(self._narrate_summary)
             self.summary.brief_requested.connect(self._make_brief)
             self.summary.stop_requested.connect(self._stop_narrating)
-            self.summary.notes_requested.connect(self.open_notes)
+            self.summary.notes_requested.connect(self.toggle_notes)
             self.summary.style_changed.connect(lambda: self.notes and self.notes.apply_style())
         self.summary.open_book(book)
         self.library.touched(book)                  # a summary read counts as the book read
@@ -188,6 +189,16 @@ class MainWindow(QMainWindow):
             self.notes.open_bridge.connect(self._open_bridge)
             self.notes.open_in_summary.connect(self._open_note_in_summary)
         self.notes.open_book(book, note_id)
+
+    def toggle_notes(self, book: Book, note_id: str = ""):
+        """The notes button of the player or the summary: pressed while the book's notes are open, it closes
+        them. Clicking a note's mark (note_id) always shows the note."""
+        from .note_marks import same
+        w = self.notes
+        if not note_id and w is not None and w.isVisible() and not w.isMinimized() and same(book, w.book):
+            w.close()
+        else:
+            self.open_notes(book, note_id)
 
     def _open_bridge(self, book: Book, stem: str):
         ch = next((c for c in book.chapters() if c.path.stem == stem), None)
@@ -345,6 +356,33 @@ class MainWindow(QMainWindow):
         if report:
             self._report(report)
 
+    def dropped_on_book(self, book: Book, paths: list[Path]):
+        """Files dropped on a book's card: added to it, unless they're plainly another book, when adding them as
+        a book of their own is offered first."""
+        from ..library import classify, looks_like
+        try:
+            odd = [i for i in classify(paths) if not looks_like(i.title, i.author, book)]
+        except Exception:  # noqa: BLE001 - unreadable tags: just add them, as before
+            odd = []
+        if odd:
+            it = odd[0]
+            what = f"“{it.title}”" + (f" by {it.author}" if it.author else "")
+            box = QMessageBox(QMessageBox.Question, "Add to this book?",
+                              f"{what} doesn't look like {book.display_title}.\n\nAdd it as a book of its own "
+                              f"(or to the book it matches in the library), or to {book.display_title} anyway?",
+                              parent=self)
+            own = box.addButton("Add as its own book", QMessageBox.AcceptRole)
+            here = box.addButton("Add to this book", QMessageBox.DestructiveRole)
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(own)
+            box.exec()
+            if box.clickedButton() is own:
+                self.import_files(paths)
+                return
+            if box.clickedButton() is not here:
+                return
+        self.add_files_to_book(book, paths)
+
     def add_files_to_book(self, book: Book, paths: list[Path]):
         report = self._busy(add_to_book, book, paths, self.settings.import_mode)
         if report:
@@ -412,19 +450,16 @@ class MainWindow(QMainWindow):
         if paths:
             self.add_files_to_book(book, paths)
 
-    def locate_files(self, book: Book):
-        """Re-link a book whose linked files moved: pick one, and the rest are looked for beside it."""
-        first = Path(book.missing[0])
-        start = next((str(p) for p in first.parents if p.exists()), "")
-        f, _ = QFileDialog.getOpenFileName(
-            self, f"Where is {first.name} now?", start,
-            f"Book files (*.epub *.txt *.md {AUDIO_GLOBS});;All files (*)")
-        if not f:
-            return
-        still = book.relink(Path(f))
-        if still:
-            QMessageBox.information(self, "Locate files", "Still missing:\n\n" + "\n".join(still[:12]))
-        self.refresh()
+    def locate_files(self, book: Book | None = None):
+        """Re-link a book whose linked files moved (by default the first that has any): pick one, the rest are
+        looked for beside it, and other books' files from the same folder in its new place."""
+        from .locate import locate_missing
+        root = self.settings.root
+        books = scan_library(root) if root else []
+        book = next((b for b in books if b.folder == book.folder), book) if book else \
+            next((b for b in books if b.missing), None)
+        if book and book.missing and locate_missing(self, book, books):
+            self.refresh()
 
     def show_shortcuts(self):
         from .shortcuts import ShortcutsDialog
@@ -452,6 +487,8 @@ class MainWindow(QMainWindow):
                 != QMessageBox.Yes:
             return
         trash([book.folder])
+        from .. import filecache
+        filecache.forget(book.folder)
         self.show_library()
 
     # ------------------------------------------------------------ settings

@@ -111,13 +111,15 @@ def propose_targets(book: Book, lo: int, hi: int, model: str = "", keep_manual: 
                  "The book is long, so each chapter below is an excerpt (its opening and ending); judge from "
                  "those and the word counts.")
     prompt = PROMPT.format(genre=book.genre if book.genre in styles.GENRES else styles.DEFAULT_GENRE,
-                           genre_guidance=styles.genre(book.genre).book_pass,
+                           genre_guidance=styles.genre(book.genre, book.kind).book_pass,
                            instructions=_instructions(book.instructions, Settings.load().abridge_instructions),
                            book=book.title or book.folder.name, author=book.author or "unknown author",
                            lo=lo, hi=hi, min_keep=MIN_KEEP, max_keep=MAX_KEEP, mode_note=mode_note,
                            chapters="\n\n".join(blocks))
     progress(f"Claude is reading the whole book ({sum(words):,} words)…", 0.1)
-    data = parse_json(ask_claude(prompt, model, "book pass", "", store.log_usage))
+    from .prompt_record import recording
+    with recording(store.root / "bookpass.prompts.json"):
+        data = parse_json(ask_claude(prompt, model, "book pass", "", store.log_usage))
 
     overall = min(hi, max(lo, float(data.get("overall", (lo + hi) / 2))))
     by_id = {str(c.get("id", "")).upper(): c for c in data.get("chapters", [])}

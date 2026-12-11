@@ -105,6 +105,9 @@ class SegmentEngine(QObject):
     def _b_rate(self, rate: float): ...
     def _b_poll(self): pass
     def _b_close(self): pass
+    def _b_opened_at(self) -> float | None:
+        """Where the backend opened the file it just loaded, if it opens files at a time (else None)."""
+        return None
     def _b_skip(self, opts: dict | None): pass
     def can_skip_silences(self) -> bool:
         return False
@@ -241,7 +244,11 @@ class SegmentEngine(QObject):
     def _media_loaded(self):
         """The backend finished opening a file: apply the waiting seek and carry on playing."""
         if self.pending_seek is not None:
-            self._b_seek(self.pending_seek)
+            # Opened there already (mpv's start=): seeking again would throw away the audio it has begun
+            # playing and start over, so the first word after every change of file was heard twice.
+            at = self._b_opened_at()
+            if at is None or abs(at - self.pending_seek) > 0.01:
+                self._b_seek(self.pending_seek)
             self.pending_seek = None
         if self.want_play:
             self._b_play()
@@ -336,6 +343,7 @@ class MpvEngine(SegmentEngine):
         self._watcher = QFileSystemWatcher(self)  # option files edited elsewhere (Notepad) apply at once
         self._watcher.fileChanged.connect(lambda _p: QTimer.singleShot(300, self._options_edited))
         self._loading: str | None = None
+        self._opened_at: float | None = None      # the start= the file being loaded was opened with
         self._load_started = 0.0
         self._seek_target: float | None = None
         self._seek_started = 0.0
@@ -357,6 +365,7 @@ class MpvEngine(SegmentEngine):
         self._loading = str(path)
         self._load_started = time.monotonic()
         self._seek_target = None
+        self._opened_at = file_time
         try:
             self.m.loadfile(str(path), "replace", start=f"{file_time:.3f}")
         except Exception as exc:
@@ -367,6 +376,9 @@ class MpvEngine(SegmentEngine):
     def _b_close(self):
         self._loading = self._seek_target = None
         self.m.stop()
+
+    def _b_opened_at(self) -> float | None:
+        return self._opened_at
 
     def _b_ready(self) -> bool:
         return self._loading is None

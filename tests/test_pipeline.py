@@ -459,3 +459,64 @@ def test_a_chapter_matched_to_part_of_its_audio_is_offered_again(tmp_path):
     assert not found_better(book, ch, parts)
     saved["versions"], saved["al"] = [], al(100, 200, "words")   # found some other way: the title wasn't used
     assert not found_better(book, ch, parts)
+
+
+def test_bridges_introduce_names_and_a_nonfiction_glossary_says_which(monkeypatch, tmp_path):
+    from abridgeit import glossary, store, summary as sm
+    from test_summary import _book
+    plain = _captured_prompt(monkeypatch)
+    assert "Introduce names the reader hasn't met" in plain and "Watch for names too" in plain
+    assert "NAMES TO INTRODUCE" not in plain
+
+    book = _book(tmp_path)
+    book.genre = "nonfiction"
+    alpha, beta = book.chapters()[:2]
+    e = lambda name, kind, where, s: {"name": name, "kind": kind, "def": "d", "at": [where, s]}
+    store._write(sm.folder(book) / "terms.json", {"key": "glossary", "glossary": 1, "terms": [
+        e("Zorvath", "person", alpha.path.stem, 9), e("Quellmark", "place", alpha.path.stem, 2),
+        e("Brindle Pact", "work", beta.path.stem, 1)]})
+    who = glossary.for_chapter(book, alpha)
+    assert "Quellmark (place); Zorvath (person)" in who and "Brindle Pact" not in who    # this chapter's, in order
+    told = _captured_prompt(monkeypatch, who=who)
+    assert "NAMES TO INTRODUCE" in told and "{" not in told.split("Reply with JSON only:")[0]
+    book.genre = "fiction"
+    assert glossary.for_chapter(book, alpha) == ""                     # a novel's glossary knows the ending
+
+
+def test_a_title_matched_chapter_takes_only_its_own_part_of_the_audio(tmp_path):
+    import random
+    from types import SimpleNamespace as NS
+    from abridgeit.audiotools import Word
+    from abridgeit.pipeline import _file_chunks, _own_part, swallows_others
+    from abridgeit.store import Alignment, Segment
+    rng = random.Random(5)
+    vocab = ["".join(rng.choice("bcdfglmnprst") + rng.choice("aeiou") for _ in range(4)) for _ in range(600)]
+    text = lambda n: [rng.choice(vocab) for _ in range(n)]
+    opening, tale, extra = text(400), text(900), text(900)
+    chapters = []
+    for name, words in (("10 Rodents", opening), ("The Tale", tale)):
+        p = tmp_path / f"{name}.md"
+        p.write_text(" ".join(words) + ".", encoding="utf-8")
+        chapters.append(NS(title=name, path=p))
+    saved = {}
+    book = NS(chapters=lambda: chapters, store=NS(alignment=lambda c: saved.get(c.title), versions=lambda c: []))
+    body = chapter_sentences(" ".join(opening) + ".")
+    listen = lambda ws: [Word(w, 0, i * 0.4, i * 0.4 + 0.3) for i, w in enumerate(ws)]
+    own = lambda ws: _own_part(book, chapters[0], body, [Segment(0, 0.0, len(ws) * .4)], listen(ws), [len(ws) * .4], 1.0)
+
+    ((part,), heard) = own(opening + tale)                  # the file also holds the next chapter
+    assert part.start == 0 and abs(part.end - 160) < 3 and len(heard) < 410
+    ((part,), _) = own(tale + opening)                      # ... or the one before
+    assert abs(part.start - 360) < 3 and part.end == 520
+    assert own(opening + extra) is None                     # text the EPUB doesn't print: still the chapter's
+    assert own(opening) is None
+
+    al = lambda a, b, how: Alignment(["x.mp3"], [Segment(0, a, b)], [], "whisper-tiny.en", 0, how)
+    saved.update({"10 Rodents": al(0, 520, "title"), "The Tale": al(160, 520, "words")})
+    assert swallows_others(book, chapters[0]) and not swallows_others(book, chapters[1])
+    saved["10 Rodents"] = al(0, 160, "within")
+    assert not swallows_others(book, chapters[0])
+
+    assert [(s.start, s.end) for s in _file_chunks([Segment(0, 0.0, 4000.0)], [4000.0])] \
+        == [(0.0, 1800.0), (1800.0, 3600.0), (3600.0, 4000.0)]
+    assert len(_file_chunks([Segment(0, 10.0, 4000.0)], [4000.0])) == 1

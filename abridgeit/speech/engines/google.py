@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import credentials
+from .. import credentials, usage
 from ..dictionary import pronouncer_for
 from ..model import SAMPLE_RATE
 from ..settings import TtsSettings
@@ -168,6 +169,7 @@ class GoogleSpeaker(SpeakerBase):
     batch_size = 4            # paragraphs requested at once
     max_bytes = 4500          # the API takes up to 5000 bytes of text per request
     label = "Google"
+    engine_id = ""            # its id in engines.REGISTRY, for the monthly tally
 
     pronunciations = "respell"      # how it takes phoneme entries (dictionary.Pronouncer)
 
@@ -209,6 +211,7 @@ class GoogleSpeaker(SpeakerBase):
             try:
                 reply = _request("text:synthesize", self._body(text), self.key)
                 self.characters += len(text)
+                usage.record(self.engine_id, len(text))      # the month's tally, for the price question
                 return _decode(base64.b64decode(reply["audioContent"]))
             except GoogleError as e:
                 # A sentence too long for the voice: say it in smaller pieces
@@ -225,9 +228,18 @@ class GoogleSpeaker(SpeakerBase):
                 time.sleep(wait)
 
 
+def google_ipa(ipa: str) -> str:
+    """IPA in the forms Google takes: it turns down "ɜɹ" (but takes "ɝ", the same sound) and "iə" as in
+    /lɪˈniəs/ (but takes "iːə"). The dictionaries keep standard IPA."""
+    ipa = re.sub(r"ɜː?[ɹr]", "ɝ", ipa)
+    return re.sub(r"i(?=ə)", "iː", ipa)
+
+
 class ChirpSpeaker(GoogleSpeaker):
     label = "Chirp 3 HD"
+    engine_id = "google-chirp"
     pronunciations = "ipa"
+    _local = threading.local()      # entries Google turned down for the text being said (per thread)
 
     def _body(self, text: str) -> dict:
         voice = self.options.get("voice") or CHIRP_DEFAULT
@@ -237,6 +249,8 @@ class ChirpSpeaker(GoogleSpeaker):
                                 "speakingRate": self.s.speed}}
         # Phoneme dictionary entries, as Google's custom pronunciations (IPA) for the words in this text
         found = self.pronouncer.ipa_in(text) if self.pronouncer and not self._no_custom else []
+        skip = getattr(self._local, "skip", ())
+        found = [(p, google_ipa(ipa)) for p, ipa in found if p.lower() not in skip]
         if found:
             body["input"]["customPronunciations"] = {"pronunciations": [
                 {"phrase": phrase, "phoneticEncoding": "PHONETIC_ENCODING_IPA", "pronunciation": ipa}
@@ -244,7 +258,20 @@ class ChirpSpeaker(GoogleSpeaker):
         return body
 
     def _synthesize(self, text: str) -> np.ndarray:
+        self._local.skip = set()
         try:
+            for _ in range(5):
+                try:
+                    return super()._synthesize(text)
+                except GoogleError as e:
+                    # Entries Google calls invalid: say the text without just those, keeping the rest
+                    m = re.search(r"pronunciation phrases are invalid: (.+?)\. Please", str(e))
+                    bad = {p.strip().lower() for p in m.group(1).split(",")} if m else set()
+                    if not bad or bad <= self._local.skip:
+                        raise
+                    print(f"  {self.label}: Google won't take the entries for {', '.join(sorted(bad))} – "
+                          f"saying those words without them")
+                    self._local.skip |= bad
             return super()._synthesize(text)
         except GoogleError as e:
             # A pronunciation Google won't take: say the text without the dictionary's phonemes
@@ -261,6 +288,7 @@ class ChirpSpeaker(GoogleSpeaker):
 
 class GeminiSpeaker(GoogleSpeaker):
     label = "Gemini TTS"
+    engine_id = "google-gemini"
     batch_size = 2
     max_bytes = 3500          # Gemini takes up to 4000 bytes of text (and as much again of prompt)
 

@@ -176,7 +176,13 @@ class VoiceEditor(QWidget):
         form.addRow("Pause between paragraphs", self.paragraph_pause)
         form.addRow("Pronunciation", self.phonemizer)
         form.addRow("Narrating", self.narrating_row)
+        # a book's own dictionaries, used ahead of this list (set in the book's settings, not here)
+        self.book_dicts_note = QLabel()
+        self.book_dicts_note.setWordWrap(True)
+        self.book_dicts_note.setObjectName("DropHint")
+        self.book_dicts_note.setVisible(False)
         form.addRow("Dictionaries", dict_row)
+        form.addRow("", self.book_dicts_note)
 
         self.sample = QPlainTextEdit(SAMPLES.get(role, SAMPLES["bridge"]))
         self.sample.setMaximumHeight(54)
@@ -295,6 +301,14 @@ class VoiceEditor(QWidget):
             self.set_profile({**voices.with_named_voice({**self.profile(), "conversion": self._source}), "conversion": ""})
         self._source = new
         self._engine_changed()
+
+    def show_book_dictionaries(self, paths: list[str]) -> None:
+        """Say which of a book's own dictionaries this voice uses ahead of its list ("" if it has none)."""
+        from pathlib import Path as _P
+        names = [_P(d).stem for d in paths if d]
+        self.book_dicts_note.setText("Also used, ahead of these: this book's own " + ("dictionary " if len(names) == 1
+                                     else "dictionaries ") + ", ".join(names) + " (above the voice tabs)")
+        self.book_dicts_note.setVisible(bool(names))
 
     def _dict_list(self) -> list[str]:
         return [self.dicts.item(i).text() for i in range(self.dicts.count())]
